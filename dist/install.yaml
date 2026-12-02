@@ -356,6 +356,7 @@ rules:
   - ""
   resources:
   - configmaps
+  - persistentvolumeclaims
   verbs:
   - get
   - list

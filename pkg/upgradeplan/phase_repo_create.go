@@ -30,6 +30,22 @@ mount -o loop,ro /iso/disk.img /srv/www/htdocs/harvester-iso
 echo "iso mounted successfully to /srv/www/htdocs/harvester-iso"
 nginx -g "daemon off;"
 `
+
+	// repoBlockScript serves the ISO from a Block-mode PVC: CDI writes the raw ISO to the device,
+	// so it is mounted as iso9660 directly (same as the V1 repo after harvester/harvester#12123).
+	repoBlockScript = `
+#!/usr/bin/env sh
+set -e
+
+echo "Mounting ISO block device and starting Nginx..."
+mkdir -p /srv/www/htdocs/harvester-iso
+mount -t iso9660 -o ro /dev/iso /srv/www/htdocs/harvester-iso
+echo "iso mounted successfully to /srv/www/htdocs/harvester-iso"
+nginx -g "daemon off;"
+`
+
+	isoVolumeName = "iso"
+	isoDevicePath = "/dev/iso"
 )
 
 // RepoCreatePhase creates a Deployment and Service for the upgrade repo.
@@ -56,7 +72,16 @@ func (p *RepoCreatePhase) Run(
 		return ctrl.Result{}, err
 	}
 
-	deploy, err := p.getOrCreateDeploymentForRepo(ctx, upgradePlan, replicas)
+	isoPVC := &corev1.PersistentVolumeClaim{}
+	if err := p.Client.Get(ctx, types.NamespacedName{
+		Namespace: harvesterSystemNamespace,
+		Name:      isoPVCName(upgradePlan),
+	}, isoPVC); err != nil {
+		log.Error(err, "unable to get upgrade ISO PVC")
+		return ctrl.Result{}, err
+	}
+
+	deploy, err := p.getOrCreateDeploymentForRepo(ctx, upgradePlan, replicas, isoVolumeFromPVC(isoPVC))
 	if err != nil {
 		log.Error(err, "unable to retrieve repo deployment from upgradeplan")
 		return ctrl.Result{}, err
@@ -96,6 +121,7 @@ func (p *RepoCreatePhase) getOrCreateDeploymentForRepo(
 	ctx context.Context,
 	up *managementv1beta1.UpgradePlan,
 	replicas *int32,
+	iso isoVolume,
 ) (*appsv1.Deployment, error) {
 	nn := types.NamespacedName{
 		Namespace: harvesterSystemNamespace,
@@ -104,7 +130,7 @@ func (p *RepoCreatePhase) getOrCreateDeploymentForRepo(
 	obj, _, err := GetOrCreate(
 		ctx, p.Client, p.Scheme, nn,
 		func() *appsv1.Deployment { return &appsv1.Deployment{} },
-		func() *appsv1.Deployment { return constructDeployment(up, replicas) },
+		func() *appsv1.Deployment { return constructDeployment(up, replicas, iso) },
 		up,
 	)
 	return obj, err
@@ -154,17 +180,49 @@ func (p *RepoCreatePhase) getDeploymentReplicaCount(ctx context.Context) (*int32
 	return &replicas, nil
 }
 
+// isoVolume describes the PVC that holds the upgrade ISO.
+type isoVolume struct {
+	// mode is the PVC volume mode. Since harvester/harvester#12123 the upgrade image PVC no longer forces
+	// Filesystem, so it follows the StorageProfile (Block for longhorn-static).
+	mode corev1.PersistentVolumeMode
+	// readWriteMany is true when several repo pods may attach the PVC at once.
+	readWriteMany bool
+}
+
+func isoVolumeFromPVC(pvc *corev1.PersistentVolumeClaim) isoVolume {
+	iso := isoVolume{mode: corev1.PersistentVolumeFilesystem}
+	if pvc.Spec.VolumeMode != nil {
+		iso.mode = *pvc.Spec.VolumeMode
+	}
+	for _, m := range pvc.Spec.AccessModes {
+		if m == corev1.ReadWriteMany {
+			iso.readWriteMany = true
+		}
+	}
+	return iso
+}
+
+func isoPVCName(upgradePlan *managementv1beta1.UpgradePlan) string {
+	if upgradePlan.Status.ISOImageID != nil {
+		return pvcNameFromISOImageID(*upgradePlan.Status.ISOImageID)
+	}
+	return name.SafeConcatName(upgradePlan.Name, imageComponent)
+}
+
 func constructDeployment(
 	upgradePlan *managementv1beta1.UpgradePlan,
 	replicas *int32,
+	iso isoVolume,
 ) *appsv1.Deployment {
 	deployName := name.SafeConcatName(upgradePlan.Name, repoComponent)
+	pvcName := isoPVCName(upgradePlan)
 
-	var pvcName string
-	if upgradePlan.Status.ISOImageID != nil {
-		pvcName = pvcNameFromISOImageID(*upgradePlan.Status.ISOImageID)
-	} else {
-		pvcName = name.SafeConcatName(upgradePlan.Name, imageComponent)
+	// An RWO volume can only be attached to one node: run a single repo pod and stop the old pod
+	// before starting a new one, or the second pod waits for the attachment forever.
+	strategy := appsv1.DeploymentStrategy{}
+	if !iso.readWriteMany {
+		replicas = ptr.To(int32(1))
+		strategy.Type = appsv1.RecreateDeploymentStrategyType
 	}
 
 	deploy := &appsv1.Deployment{
@@ -178,6 +236,7 @@ func constructDeployment(
 		},
 		Spec: appsv1.DeploymentSpec{
 			Replicas: replicas,
+			Strategy: strategy,
 			Selector: &metav1.LabelSelector{
 				MatchLabels: map[string]string{
 					HarvesterUpgradePlanLabel:      upgradePlan.Name,
@@ -215,7 +274,6 @@ func constructDeployment(
 							Name:            "nginx-iso-server",
 							Image:           fmt.Sprintf("%s:%s", getUpgradeToolkitImage(upgradePlan), getUpgradeVersion(upgradePlan)),
 							ImagePullPolicy: corev1.PullIfNotPresent,
-							Command:         []string{"sh", "-c", repoScript},
 							Ports: []corev1.ContainerPort{
 								{
 									ContainerPort: 80,
@@ -225,12 +283,6 @@ func constructDeployment(
 							SecurityContext: &corev1.SecurityContext{
 								Privileged: ptr.To(true),
 								RunAsUser:  ptr.To(int64(0)),
-							},
-							VolumeMounts: []corev1.VolumeMount{
-								{
-									Name:      "iso",
-									MountPath: "/iso",
-								},
 							},
 							LivenessProbe: &corev1.Probe{
 								ProbeHandler: corev1.ProbeHandler{
@@ -255,7 +307,7 @@ func constructDeployment(
 					},
 					Volumes: []corev1.Volume{
 						{
-							Name: "iso",
+							Name: isoVolumeName,
 							VolumeSource: corev1.VolumeSource{
 								PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
 									ClaimName: pvcName,
@@ -267,7 +319,20 @@ func constructDeployment(
 			},
 		},
 	}
+	applyISOMount(&deploy.Spec.Template.Spec.Containers[0], iso.mode)
 	return deploy
+}
+
+// applyISOMount mounts the ISO PVC according to its volume mode.
+// Filesystem: CDI writes the ISO as disk.img, loop-mounted. Block: the raw ISO is on the device.
+func applyISOMount(c *corev1.Container, mode corev1.PersistentVolumeMode) {
+	if mode == corev1.PersistentVolumeBlock {
+		c.Command = []string{"sh", "-c", repoBlockScript}
+		c.VolumeDevices = []corev1.VolumeDevice{{Name: isoVolumeName, DevicePath: isoDevicePath}}
+		return
+	}
+	c.Command = []string{"sh", "-c", repoScript}
+	c.VolumeMounts = []corev1.VolumeMount{{Name: isoVolumeName, MountPath: "/iso"}}
 }
 
 func constructService(upgradePlan *managementv1beta1.UpgradePlan) *corev1.Service {

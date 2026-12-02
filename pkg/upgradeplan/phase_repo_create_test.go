@@ -7,6 +7,7 @@ import (
 	"github.com/rancher/wrangler/v3/pkg/name"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
@@ -22,11 +23,14 @@ func newTestUpgradePlan() *managementv1beta1.UpgradePlan {
 	return up
 }
 
+// rwxFilesystemISO is the pre-harvester#12123 ISO PVC (Filesystem, RWX): existing behavior is kept.
+var rwxFilesystemISO = isoVolume{mode: corev1.PersistentVolumeFilesystem, readWriteMany: true}
+
 func TestConstructDeployment(t *testing.T) {
 	up := newTestUpgradePlan()
 	replicas := ptr.To[int32](2)
 
-	deploy := constructDeployment(up, replicas)
+	deploy := constructDeployment(up, replicas, rwxFilesystemISO)
 
 	assert.Equal(t, name.SafeConcatName(testUpgradePlanName, repoComponent), deploy.Name)
 	assert.Equal(t, harvesterSystemNamespace, deploy.Namespace)
@@ -85,7 +89,7 @@ func TestConstructDeployment_SingleReplica(t *testing.T) {
 	up := newTestUpgradePlan()
 	replicas := ptr.To[int32](1)
 
-	deploy := constructDeployment(up, replicas)
+	deploy := constructDeployment(up, replicas, rwxFilesystemISO)
 
 	assert.Equal(t, int32(1), *deploy.Spec.Replicas)
 }
@@ -95,7 +99,7 @@ func TestConstructDeployment_UsesUpgradeOverride(t *testing.T) {
 	up.Spec.Upgrade = ptr.To("dev")
 	replicas := ptr.To[int32](1)
 
-	deploy := constructDeployment(up, replicas)
+	deploy := constructDeployment(up, replicas, rwxFilesystemISO)
 
 	c := deploy.Spec.Template.Spec.Containers[0]
 	assert.Equal(t, upgradeToolkitImage+":dev", c.Image)
@@ -131,7 +135,7 @@ func TestConstructDeployment_UserProvidedVMImage(t *testing.T) {
 	up.Status.ISOImageID = ptr.To("my-uploaded-iso")
 	replicas := ptr.To[int32](2)
 
-	deploy := constructDeployment(up, replicas)
+	deploy := constructDeployment(up, replicas, rwxFilesystemISO)
 
 	// Volume should reference the user-provided VMImage's PVC name
 	require.Len(t, deploy.Spec.Template.Spec.Volumes, 1)
@@ -156,4 +160,76 @@ func TestConstructService(t *testing.T) {
 
 	assert.Equal(t, testUpgradePlanName, svc.Spec.Selector[HarvesterUpgradePlanLabel])
 	assert.Equal(t, repoComponent, svc.Spec.Selector[HarvesterUpgradeComponentLabel])
+}
+
+func TestConstructDeployment_BlockRWO(t *testing.T) {
+	up := newTestUpgradePlan()
+
+	deploy := constructDeployment(up, ptr.To[int32](2), isoVolume{mode: corev1.PersistentVolumeBlock})
+
+	// RWO: single pod, Recreate, whatever the node count asked for
+	assert.Equal(t, int32(1), *deploy.Spec.Replicas)
+	assert.Equal(t, appsv1.RecreateDeploymentStrategyType, deploy.Spec.Strategy.Type)
+
+	c := deploy.Spec.Template.Spec.Containers[0]
+	assert.Empty(t, c.VolumeMounts)
+	require.Len(t, c.VolumeDevices, 1)
+	assert.Equal(t, isoVolumeName, c.VolumeDevices[0].Name)
+	assert.Equal(t, isoDevicePath, c.VolumeDevices[0].DevicePath)
+	require.Len(t, c.Command, 3)
+	assert.Contains(t, c.Command[2], "mount -t iso9660 -o ro /dev/iso /srv/www/htdocs/harvester-iso")
+	assert.NotContains(t, c.Command[2], "disk.img")
+}
+
+func TestConstructDeployment_FilesystemRWO(t *testing.T) {
+	up := newTestUpgradePlan()
+
+	deploy := constructDeployment(up, ptr.To[int32](2), isoVolume{mode: corev1.PersistentVolumeFilesystem})
+
+	assert.Equal(t, int32(1), *deploy.Spec.Replicas)
+	assert.Equal(t, appsv1.RecreateDeploymentStrategyType, deploy.Spec.Strategy.Type)
+	c := deploy.Spec.Template.Spec.Containers[0]
+	assert.Empty(t, c.VolumeDevices)
+	require.Len(t, c.VolumeMounts, 1)
+	assert.Equal(t, "/iso", c.VolumeMounts[0].MountPath)
+	assert.Contains(t, c.Command[2], "/iso/disk.img")
+}
+
+func TestConstructDeployment_FilesystemRWXKeepsReplicas(t *testing.T) {
+	up := newTestUpgradePlan()
+
+	deploy := constructDeployment(up, ptr.To[int32](2), rwxFilesystemISO)
+
+	assert.Equal(t, int32(2), *deploy.Spec.Replicas)
+	assert.Empty(t, deploy.Spec.Strategy.Type)
+}
+
+func TestISOVolumeFromPVC(t *testing.T) {
+	block := corev1.PersistentVolumeBlock
+	tests := []struct {
+		name     string
+		pvc      corev1.PersistentVolumeClaim
+		expected isoVolume
+	}{
+		{
+			name:     "nil volume mode defaults to Filesystem",
+			pvc:      corev1.PersistentVolumeClaim{Spec: corev1.PersistentVolumeClaimSpec{AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}}},
+			expected: isoVolume{mode: corev1.PersistentVolumeFilesystem},
+		},
+		{
+			name:     "Block RWO",
+			pvc:      corev1.PersistentVolumeClaim{Spec: corev1.PersistentVolumeClaimSpec{VolumeMode: &block, AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}}},
+			expected: isoVolume{mode: corev1.PersistentVolumeBlock},
+		},
+		{
+			name:     "Filesystem RWX",
+			pvc:      corev1.PersistentVolumeClaim{Spec: corev1.PersistentVolumeClaimSpec{AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany}}},
+			expected: isoVolume{mode: corev1.PersistentVolumeFilesystem, readWriteMany: true},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.expected, isoVolumeFromPVC(&tt.pvc))
+		})
+	}
 }
