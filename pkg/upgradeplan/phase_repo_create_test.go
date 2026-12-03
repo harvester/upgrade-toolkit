@@ -206,6 +206,13 @@ func TestConstructDeployment_FilesystemRWXKeepsReplicas(t *testing.T) {
 
 func TestISOVolumeFromPVC(t *testing.T) {
 	block := corev1.PersistentVolumeBlock
+	type mode = corev1.PersistentVolumeMode
+	newPVC := func(m *mode, access corev1.PersistentVolumeAccessMode) corev1.PersistentVolumeClaim {
+		return corev1.PersistentVolumeClaim{Spec: corev1.PersistentVolumeClaimSpec{
+			VolumeMode:  m,
+			AccessModes: []corev1.PersistentVolumeAccessMode{access},
+		}}
+	}
 	tests := []struct {
 		name     string
 		pvc      corev1.PersistentVolumeClaim
@@ -213,17 +220,17 @@ func TestISOVolumeFromPVC(t *testing.T) {
 	}{
 		{
 			name:     "nil volume mode defaults to Filesystem",
-			pvc:      corev1.PersistentVolumeClaim{Spec: corev1.PersistentVolumeClaimSpec{AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}}},
+			pvc:      newPVC(nil, corev1.ReadWriteOnce),
 			expected: isoVolume{mode: corev1.PersistentVolumeFilesystem},
 		},
 		{
 			name:     "Block RWO",
-			pvc:      corev1.PersistentVolumeClaim{Spec: corev1.PersistentVolumeClaimSpec{VolumeMode: &block, AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}}},
+			pvc:      newPVC(&block, corev1.ReadWriteOnce),
 			expected: isoVolume{mode: corev1.PersistentVolumeBlock},
 		},
 		{
 			name:     "Filesystem RWX",
-			pvc:      corev1.PersistentVolumeClaim{Spec: corev1.PersistentVolumeClaimSpec{AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany}}},
+			pvc:      newPVC(nil, corev1.ReadWriteMany),
 			expected: isoVolume{mode: corev1.PersistentVolumeFilesystem, readWriteMany: true},
 		},
 	}
