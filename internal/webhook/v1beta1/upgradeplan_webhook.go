@@ -665,7 +665,24 @@ func validateNonLiveMigratableVMs(ctx context.Context, c client.Reader, upgradeP
 		vmis[i] = &vmiList.Items[i]
 	}
 
-	nonMigratable, err := vmihelper.GetAllNonLiveMigratableVMINames(logf.FromContext(ctx), vmis, nodes)
+	if len(vmis) == 0 {
+		return nil
+	}
+
+	// VMIs without their own eviction strategy use the cluster-wide one from the KubeVirt CR.
+	var kubevirt kubevirtv1.KubeVirt
+	if err := c.Get(ctx, client.ObjectKey{
+		Namespace: upgradeplan.HarvesterSystemNamespace,
+		Name:      upgradeplan.KubeVirtObjectName,
+	}, &kubevirt); err != nil {
+		allErrs = append(allErrs, field.InternalError(
+			field.NewPath(""), fmt.Errorf("failed to get KubeVirt %s/%s: %w",
+				upgradeplan.HarvesterSystemNamespace, upgradeplan.KubeVirtObjectName, err)))
+		return allErrs
+	}
+
+	nonMigratable, err := vmihelper.GetAllNonLiveMigratableVMINames(
+		logf.FromContext(ctx), vmis, nodes, kubevirt.Spec.Configuration.EvictionStrategy)
 	if err != nil {
 		allErrs = append(allErrs, field.InternalError(
 			field.NewPath(""), fmt.Errorf("failed to check non-live migratable VMs: %w", err)))
