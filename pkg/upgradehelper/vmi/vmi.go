@@ -14,11 +14,15 @@ const (
 )
 
 // GetAllNonLiveMigratableVMINames returns the namespaced names (namespace/name) of VMIs
-// that cannot be live-migrated to another node. This is a reimplementation of the upstream
+// that will not be moved off their node by live migration when the node is drained, so they
+// have to be shut down instead. clusterEvictionStrategy is the cluster-wide eviction strategy
+// from the KubeVirt CR (spec.configuration.evictionStrategy); it applies to VMIs that do not
+// set their own. This is a reimplementation of the upstream
 // harvester/harvester/pkg/util/virtualmachineinstance.GetAllNonLiveMigratableVMINames.
 func GetAllNonLiveMigratableVMINames(
 	log logr.Logger,
 	vmis []*kubevirtv1.VirtualMachineInstance, nodes []*corev1.Node,
+	clusterEvictionStrategy *kubevirtv1.EvictionStrategy,
 ) ([]string, error) {
 	var nonLiveMigratableVMINames []string
 
@@ -61,9 +65,44 @@ func GetAllNonLiveMigratableVMINames(
 			nonLiveMigratableVMINames = append(nonLiveMigratableVMINames, vmiNamespacedName)
 			continue
 		}
+
+		// KubeVirt only evacuates a VMI from a drained node when its eviction strategy asks for
+		// live migration and the VMI is live-migratable. Any other VMI stays on the node and
+		// blocks the drain.
+		if reason := notEvacuatedReason(vmi, clusterEvictionStrategy); reason != "" {
+			log.Info("VMI considered non-live migratable as KubeVirt will not evacuate it",
+				"vmi", vmiNamespacedName, "reason", reason)
+			nonLiveMigratableVMINames = append(nonLiveMigratableVMINames, vmiNamespacedName)
+			continue
+		}
 	}
 
 	return nonLiveMigratableVMINames, nil
+}
+
+// notEvacuatedReason returns why KubeVirt will not live-migrate the VMI away from a drained node,
+// or an empty string if it will. It follows KubeVirt's evacuation controller: the VMI's eviction
+// strategy (falling back to the cluster-wide one, then None) must be LiveMigrate or
+// LiveMigrateIfPossible, and the VMI must not report LiveMigratable=False.
+func notEvacuatedReason(vmi *kubevirtv1.VirtualMachineInstance, clusterEvictionStrategy *kubevirtv1.EvictionStrategy) string {
+	strategy := kubevirtv1.EvictionStrategyNone
+	if vmi.Spec.EvictionStrategy != nil {
+		strategy = *vmi.Spec.EvictionStrategy
+	} else if clusterEvictionStrategy != nil {
+		strategy = *clusterEvictionStrategy
+	}
+
+	if strategy != kubevirtv1.EvictionStrategyLiveMigrate && strategy != kubevirtv1.EvictionStrategyLiveMigrateIfPossible {
+		return fmt.Sprintf("eviction strategy is %s", strategy)
+	}
+
+	for _, cond := range vmi.Status.Conditions {
+		if cond.Type == kubevirtv1.VirtualMachineInstanceIsMigratable && cond.Status == corev1.ConditionFalse {
+			return fmt.Sprintf("LiveMigratable condition is False (reason: %s)", cond.Reason)
+		}
+	}
+
+	return ""
 }
 
 func excludeWitnessNodes(nodes []*corev1.Node) []*corev1.Node {
