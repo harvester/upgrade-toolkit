@@ -173,7 +173,8 @@ func TestGetAllNonLiveMigratableVMINames(t *testing.T) {
 			nodes: twoNodes(),
 			vmis: []*kubevirtv1.VirtualMachineInstance{
 				evictionTestVMI("live-migrate", evictionStrategyPtr(kubevirtv1.EvictionStrategyLiveMigrate), ""),
-				evictionTestVMI("if-possible", evictionStrategyPtr(kubevirtv1.EvictionStrategyLiveMigrateIfPossible), corev1.ConditionTrue),
+				evictionTestVMI("if-possible",
+					evictionStrategyPtr(kubevirtv1.EvictionStrategyLiveMigrateIfPossible), corev1.ConditionTrue),
 				evictionTestVMI("none", evictionStrategyPtr(kubevirtv1.EvictionStrategyNone), corev1.ConditionTrue),
 				evictionTestVMI("external", evictionStrategyPtr(kubevirtv1.EvictionStrategyExternal), corev1.ConditionTrue),
 			},
@@ -200,8 +201,10 @@ func TestGetAllNonLiveMigratableVMINames(t *testing.T) {
 			name:  "VMI reporting LiveMigratable=False is not evacuated",
 			nodes: twoNodes(),
 			vmis: []*kubevirtv1.VirtualMachineInstance{
-				evictionTestVMI("if-possible-rwo", evictionStrategyPtr(kubevirtv1.EvictionStrategyLiveMigrateIfPossible), corev1.ConditionFalse),
-				evictionTestVMI("live-migrate-rwo", evictionStrategyPtr(kubevirtv1.EvictionStrategyLiveMigrate), corev1.ConditionFalse),
+				evictionTestVMI("if-possible-rwo",
+					evictionStrategyPtr(kubevirtv1.EvictionStrategyLiveMigrateIfPossible), corev1.ConditionFalse),
+				evictionTestVMI("live-migrate-rwo",
+					evictionStrategyPtr(kubevirtv1.EvictionStrategyLiveMigrate), corev1.ConditionFalse),
 			},
 			expected: []string{"default/if-possible-rwo", "default/live-migrate-rwo"},
 		},
@@ -242,7 +245,11 @@ func twoNodes() []*corev1.Node {
 
 // evictionTestVMI returns a VMI on node1 with the given eviction strategy and, if liveMigratable is
 // not empty, a LiveMigratable condition with that status.
-func evictionTestVMI(name string, strategy *kubevirtv1.EvictionStrategy, liveMigratable corev1.ConditionStatus) *kubevirtv1.VirtualMachineInstance {
+func evictionTestVMI(
+	name string,
+	strategy *kubevirtv1.EvictionStrategy,
+	liveMigratable corev1.ConditionStatus,
+) *kubevirtv1.VirtualMachineInstance {
 	vmi := &kubevirtv1.VirtualMachineInstance{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: name},
 		Spec:       kubevirtv1.VirtualMachineInstanceSpec{EvictionStrategy: strategy},

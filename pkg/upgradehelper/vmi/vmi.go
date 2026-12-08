@@ -84,7 +84,10 @@ func GetAllNonLiveMigratableVMINames(
 // or an empty string if it will. It follows KubeVirt's evacuation controller: the VMI's eviction
 // strategy (falling back to the cluster-wide one, then None) must be LiveMigrate or
 // LiveMigrateIfPossible, and the VMI must not report LiveMigratable=False.
-func notEvacuatedReason(vmi *kubevirtv1.VirtualMachineInstance, clusterEvictionStrategy *kubevirtv1.EvictionStrategy) string {
+func notEvacuatedReason(
+	vmi *kubevirtv1.VirtualMachineInstance,
+	clusterEvictionStrategy *kubevirtv1.EvictionStrategy,
+) string {
 	strategy := kubevirtv1.EvictionStrategyNone
 	if vmi.Spec.EvictionStrategy != nil {
 		strategy = *vmi.Spec.EvictionStrategy
