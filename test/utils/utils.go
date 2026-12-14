@@ -19,17 +19,24 @@ package utils
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
 	"strings"
 
+	harvesterv1 "github.com/harvester/harvester/pkg/apis/harvesterhci.io/v1beta1"
+	"github.com/harvester/harvester/pkg/util/crd"
 	. "github.com/onsi/ginkgo/v2" // nolint:revive,staticcheck
+	provisioningv1 "github.com/rancher/rancher/pkg/apis/provisioning.cattle.io/v1"
+	"k8s.io/client-go/rest"
+	kubevirtv1 "kubevirt.io/api/core/v1"
 )
 
 const (
-	defaultKindBinary  = "kind"
-	defaultKindCluster = "kind"
+	defaultKindBinary   = "kind"
+	defaultKindCluster  = "kind"
+	defaultDockerBinary = "docker"
 )
 
 // Run executes the provided command within this context
@@ -142,4 +149,49 @@ func UncommentCode(filename, target, prefix string) error {
 	}
 
 	return nil
+}
+
+// BuildImage builds a docker image from the given directory and version
+// and this can be then used during upgrade testing by loading it into kind
+func BuildImage(directory string, version string) error {
+	dockerBinary := defaultDockerBinary
+	if v, ok := os.LookupEnv("DOCKER"); ok {
+		dockerBinary = v
+	}
+	cmd := exec.Command(dockerBinary, "build", "-t", version, directory)
+	_, err := Run(cmd)
+	return err
+}
+
+func BuildUpgradeImage(version string) error {
+	return BuildImage("test/images/upgrade", version)
+}
+
+func BuildDeploymentImage(version string) error {
+	return BuildImage("test/images/deployment", version)
+}
+
+// InstallHarvesterCRDs installs the CRDs for Harvester
+// for our testing only the following CRDs are currently needed
+// vmimages
+// settings
+// cluster.provisioning (can be removed as part of decoupling work)
+func InstallHarvesterCRDs(ctx context.Context, restConfig *rest.Config) error {
+	factory, err := crd.NewFactoryFromClient(ctx, restConfig)
+	if err != nil {
+		return err
+	}
+	return factory.
+		BatchCreateCRDsIfNotExisted(
+			crd.NonNamespacedFromGV(harvesterv1.SchemeGroupVersion, "Setting", harvesterv1.Setting{}),
+		).
+		BatchCreateCRDsIfNotExisted(
+			crd.FromGV(harvesterv1.SchemeGroupVersion, "VirtualMachineImage", harvesterv1.VirtualMachineImage{}),
+			crd.FromGV(harvesterv1.SchemeGroupVersion, "VirtualMachineBackup", harvesterv1.VirtualMachineBackup{}),
+			crd.FromGV(provisioningv1.SchemeGroupVersion, "Cluster", provisioningv1.Cluster{}),
+			crd.FromGV(harvesterv1.SchemeGroupVersion, "ScheduleVMBackup", harvesterv1.ScheduleVMBackup{}),
+			crd.FromGV(harvesterv1.SchemeGroupVersion, "Addon", harvesterv1.Addon{}).WithStatus(),
+			crd.FromGV(kubevirtv1.SchemeGroupVersion, "VirtualMachineInstance", kubevirtv1.VirtualMachineInstance{}),
+		).
+		BatchWait()
 }
