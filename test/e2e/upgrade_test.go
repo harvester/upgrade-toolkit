@@ -16,6 +16,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -45,6 +46,7 @@ var _ = FDescribe("Upgrade tests", Ordered, func() {
 			},
 		},
 		Spec: managementv1beta1.UpgradePlanSpec{
+			Upgrade: ptr.To(string(repoVersion)),
 			Version: ptr.To(version.Name),
 		},
 	}
@@ -54,14 +56,22 @@ var _ = FDescribe("Upgrade tests", Ordered, func() {
 		ObjectMeta: metav1.ObjectMeta{
 			Name: settings.ServerVersionSettingName,
 		},
-		Default: "v1.9.0",
+		Default: "v1.10.0",
+		Value:   "v1.10.0",
+	}
+
+	serviceAccount := &corev1.ServiceAccount{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "harvester",
+			Namespace: "harvester-system",
+		},
 	}
 
 	BeforeAll(func() {
 		// run controllers in a error group to ensure
 		// before suite can exit and allow execution of tests
 		By("setting up objects for testing", func() {
-			for _, obj := range []client.Object{upgrade, version, versionSetting} {
+			for _, obj := range []client.Object{upgrade, version, versionSetting, serviceAccount} {
 				Expect(client.IgnoreNotFound(k8sClient.Create(ctx, obj))).To(Succeed())
 			}
 		})
@@ -92,7 +102,7 @@ var _ = FDescribe("Upgrade tests", Ordered, func() {
 		// Use a fresh context so cleanup still works if the suite ctx was cancelled.
 		cctx, c := context.WithCancel(ctx)
 		defer c()
-		for _, obj := range []client.Object{upgrade, version, versionSetting} {
+		for _, obj := range []client.Object{upgrade, version, versionSetting, serviceAccount} {
 			Expect(client.IgnoreNotFound(k8sClient.Delete(cctx, obj))).To(Succeed())
 		}
 
@@ -192,8 +202,25 @@ var _ = FDescribe("Upgrade tests", Ordered, func() {
 				}).Should(Succeed())
 			})
 
+			By("wait for images to be preloaded", func() {
+				Eventually(func() error {
+					upgradePlanObj := &managementv1beta1.UpgradePlan{}
+					err := k8sClient.Get(ctx, types.NamespacedName{Name: upgrade.Name}, upgradePlanObj)
+					if err != nil {
+						return err
+					}
+
+					for _, v := range upgradePlanObj.Status.PhaseTransitionTimestamps {
+						if v.Phase == managementv1beta1.UpgradePlanPhaseImagePreloaded {
+							return nil
+						}
+					}
+					return fmt.Errorf("waiting for phase %s to be set", managementv1beta1.UpgradePlanPhaseImagePreloaded)
+				}).Should(Succeed())
+			})
+
 			By("waiting for a while to review status", func() {
-				time.Sleep(60 * time.Second)
+				time.Sleep(120 * time.Second)
 			})
 		})
 	})

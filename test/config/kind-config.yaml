@@ -17,7 +17,7 @@ nodes:
 - role: control-plane
   kubeadmConfigPatches:
     - |
-      kind: InitConfiguration
+      kind: JoinConfiguration
       nodeRegistration:
         taints: []
     - |
@@ -30,7 +30,7 @@ nodes:
 - role: control-plane
   kubeadmConfigPatches:
     - |
-      kind: InitConfiguration
+      kind: JoinConfiguration
       nodeRegistration:
         taints: []
     - |

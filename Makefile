@@ -16,7 +16,8 @@ LDFLAGS := -X github.com/harvester/upgrade-toolkit/pkg/version.Version=$(VERSION
 # Container image
 REPO ?= rancher
 IMG ?= $(REPO)/harvester-upgrade-toolkit:$(VERSION)
-UPGRADE_REPO_E2E_IMG ?= nginx-image:dev
+UPGRADE_REPO_E2E_VERSION ?= dev
+UPGRADE_REPO_E2E_IMG ?= nginx-image
 # Get the currently used golang install path (in GOPATH/bin, unless GOBIN is set)
 ifeq (,$(shell go env GOBIN))
 GOBIN=$(shell go env GOPATH)/bin
@@ -328,6 +329,6 @@ helm-rollback: ## Rollback to previous Helm release.
 	$(HELM) rollback $(HELM_RELEASE) --namespace $(HELM_NAMESPACE)
 
 .PHONY: repo-e2e-image-build
-repo-e2e-image-build: ## Build repo image used for e2e tests
-	$(CONTAINER_TOOL) build -t ${UPGRADE_REPO_E2E_IMG} \
-		./test/images/deployment/
+repo-e2e-image-build: ## Build repo image used for e2e tests, also retagged so SUC can leverage this image
+	$(CONTAINER_TOOL) build -t ${UPGRADE_REPO_E2E_IMG}:${UPGRADE_REPO_E2E_VERSION} \
+		./test/images/deployment/ 

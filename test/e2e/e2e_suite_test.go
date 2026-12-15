@@ -91,7 +91,7 @@ var _ = BeforeSuite(func() {
 	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to load the manager(Operator) image into Kind")
 
 	By("building the repo image")
-	cmd = exec.Command("make", "repo-e2e-image-build", fmt.Sprintf("UPGRADE_REPO_E2E_IMG=%s:%s", repoImage, repoVersion))
+	cmd = exec.Command("make", "repo-e2e-image-build", fmt.Sprintf("UPGRADE_REPO_E2E_IMG=%s", repoImage), fmt.Sprintf("UPGRADE_REPO_E2E_VERSION=%s", repoVersion))
 	_, err = utils.Run(cmd)
 	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to build the repo image")
 
@@ -104,10 +104,11 @@ var _ = BeforeSuite(func() {
 	_, err = utils.Run(cmd)
 	Expect(err).NotTo(HaveOccurred(), "Failed to create namespace")
 
-	By("creating cattle-system namespace")
-	cmd = exec.Command("kubectl", "create", "ns", cattleSystemNamespace)
+	By("installing suc components")
+	cmd = exec.Command("kubectl", "apply", "-f", "test/manifests/suc.yaml")
 	_, err = utils.Run(cmd)
-	Expect(err).NotTo(HaveOccurred(), "Failed to create namespace")
+	Expect(err).NotTo(HaveOccurred(), "Failed to apply SUC manifest")
+
 	loadingRules := clientcmd.NewDefaultClientConfigLoadingRules()
 	// if you want to change the loading rules (which files in which order), you can do so here
 
@@ -160,8 +161,8 @@ var _ = AfterSuite(func() {
 	By("removing manager namespace")
 	cmd := exec.Command("kubectl", "delete", "ns", namespace)
 	_, _ = utils.Run(cmd)
-	By("removing cattle-system namespace")
-	cmd = exec.Command("kubectl", "delete", "ns", cattleSystemNamespace)
+	By("removing suc components")
+	cmd = exec.Command("kubectl", "delete", "-f", "test/manifests/suc.yaml")
 	_, _ = utils.Run(cmd)
 	By("uninstalling CRDs")
 	cmd = exec.Command("make", "uninstall")
