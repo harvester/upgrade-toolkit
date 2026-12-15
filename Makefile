@@ -16,7 +16,7 @@ LDFLAGS := -X github.com/harvester/upgrade-toolkit/pkg/version.Version=$(VERSION
 # Container image
 REPO ?= rancher
 IMG ?= $(REPO)/harvester-upgrade-toolkit:$(VERSION)
-
+UPGRADE_REPO_E2E_IMG ?= nginx-image:dev
 # Get the currently used golang install path (in GOPATH/bin, unless GOBIN is set)
 ifeq (,$(shell go env GOBIN))
 GOBIN=$(shell go env GOPATH)/bin
@@ -98,8 +98,8 @@ setup-test-e2e: ## Set up a Kind cluster for e2e tests if it does not exist
 
 .PHONY: test-e2e
 test-e2e: setup-test-e2e manifests generate fmt vet ## Run the e2e tests. Expected an isolated environment using Kind.
-	KIND=$(KIND) KIND_CLUSTER=$(KIND_CLUSTER) go test -tags=e2e ./test/e2e/ -timeout 1h -v -ginkgo.v
-	$(MAKE) cleanup-test-e2e
+	KIND=$(KIND) KIND_CLUSTER=$(KIND_CLUSTER) go test ./test/e2e/ -timeout 1h -v -ginkgo.v
+#$(MAKE) cleanup-test-e2e
 
 .PHONY: cleanup-test-e2e
 cleanup-test-e2e: ## Tear down the Kind cluster used for e2e tests
@@ -326,3 +326,8 @@ helm-history: ## Show Helm release history.
 .PHONY: helm-rollback
 helm-rollback: ## Rollback to previous Helm release.
 	$(HELM) rollback $(HELM_RELEASE) --namespace $(HELM_NAMESPACE)
+
+.PHONY: repo-e2e-image-build
+repo-e2e-image-build: ## Build repo image used for e2e tests
+	$(CONTAINER_TOOL) build -t ${UPGRADE_REPO_E2E_IMG} \
+		./test/images/deployment/

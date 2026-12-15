@@ -7,15 +7,36 @@ nodes:
       kind: InitConfiguration
       nodeRegistration:
         taints: []
+    - |
+        kind: KubeletConfiguration
+        authentication:
+          anonymous:
+            enabled: true
+        authorization:
+          mode: AlwaysAllow
 - role: control-plane
   kubeadmConfigPatches:
     - |
       kind: InitConfiguration
       nodeRegistration:
         taints: []
+    - |
+        kind: KubeletConfiguration
+        authentication:
+          anonymous:
+            enabled: true
+        authorization:
+          mode: AlwaysAllow        
 - role: control-plane
   kubeadmConfigPatches:
     - |
       kind: InitConfiguration
       nodeRegistration:
         taints: []
+    - |
+        kind: KubeletConfiguration
+        authentication:
+          anonymous:
+            enabled: true
+        authorization:
+          mode: AlwaysAllow        

@@ -27,10 +27,14 @@ import (
 
 	harvesterv1 "github.com/harvester/harvester/pkg/apis/harvesterhci.io/v1beta1"
 	"github.com/harvester/harvester/pkg/util/crd"
+	managementv1beta1 "github.com/harvester/upgrade-toolkit/api/v1beta1"
 	. "github.com/onsi/ginkgo/v2" // nolint:revive,staticcheck
 	provisioningv1 "github.com/rancher/rancher/pkg/apis/provisioning.cattle.io/v1"
+	sucv1 "github.com/rancher/system-upgrade-controller/pkg/apis/upgrade.cattle.io/v1"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/client-go/rest"
 	kubevirtv1 "kubevirt.io/api/core/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 const (
@@ -191,7 +195,47 @@ func InstallHarvesterCRDs(ctx context.Context, restConfig *rest.Config) error {
 			crd.FromGV(provisioningv1.SchemeGroupVersion, "Cluster", provisioningv1.Cluster{}),
 			crd.FromGV(harvesterv1.SchemeGroupVersion, "ScheduleVMBackup", harvesterv1.ScheduleVMBackup{}),
 			crd.FromGV(harvesterv1.SchemeGroupVersion, "Addon", harvesterv1.Addon{}).WithStatus(),
+			crd.FromGV(harvesterv1.SchemeGroupVersion, "Version", harvesterv1.Version{}).WithStatus(),
 			crd.FromGV(kubevirtv1.SchemeGroupVersion, "VirtualMachineInstance", kubevirtv1.VirtualMachineInstance{}),
+			crd.FromGV(sucv1.SchemeGroupVersion, "Plan", sucv1.Plan{}),
 		).
 		BatchWait()
+}
+
+func SetupRKE2NodeAnnotations(ctx context.Context, k8sClient client.Client) error {
+	nodeList := &corev1.NodeList{}
+	err := k8sClient.List(ctx, nodeList)
+	if err != nil {
+		return fmt.Errorf("error listing nodes: %w", err)
+	}
+	// for each node fetch the address and apply the annotation rke2.io/internal-ip
+	// also add the harvesterhci.io/managed label to ensure repo can be created
+	for _, node := range nodeList.Items {
+		node.Annotations["rke2.io/internal-ip"] = node.Status.Addresses[0].Address
+		node.Labels["harvesterhci.io/managed"] = "true"
+		err = k8sClient.Update(ctx, &node)
+		if err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func SetupKindAnonymousKubeletAccess(ctx context.Context, k8sClient client.Client) error {
+	/*clusterRole := &rbacv1.ClusterRole{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "kind-anonymous-kubelet",
+		},
+	}*/
+	return nil
+}
+
+func PhaseExists(upgradePlan *managementv1beta1.UpgradePlan, phase managementv1beta1.UpgradePlanPhase) bool {
+	for _, v := range upgradePlan.Status.PhaseTransitionTimestamps {
+		if v.Phase == phase {
+			return true
+		}
+	}
+	return false
 }

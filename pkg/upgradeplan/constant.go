@@ -100,4 +100,8 @@ const (
 
 	// Common label/annotation values
 	valueTrue = "true"
+
+	// Annotation to define custom repo script on the upgrade plan object.
+	// this is useful for faking setup in e2e tests
+	AnnotationRepoScript = AnnotationPrefix + "/" + "repo-script"
 )

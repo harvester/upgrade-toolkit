@@ -70,6 +70,15 @@ func getUpgradeToolkitImage(upgradePlan *managementv1beta1.UpgradePlan) string {
 	return upgradeToolkitImage
 }
 
+// getRepoScript only exists to simplify integration tests for upgrade-toolkit.
+// it checks the annotation for repo script and overrides the default repo script
+func getRepoScript(upgradePlan *managementv1beta1.UpgradePlan) string {
+	if val, ok := upgradePlan.Annotations[AnnotationRepoScript]; ok && val != "" {
+		return val
+	}
+	return repoScript
+}
+
 // pvcNameFromISOImageID returns the PVC name for a given ISOImageID.
 // The PVC backing a VirtualMachineImage shares the VMImage's name
 // and is always created in the harvester-system namespace.

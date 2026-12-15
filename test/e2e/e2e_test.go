@@ -1,6 +1,3 @@
-//go:build e2e
-// +build e2e
-
 /*
 Copyright 2025.
 
@@ -31,6 +28,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	"github.com/harvester/upgrade-toolkit/test/utils"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 )
 
 // namespace where the project is deployed in
@@ -58,16 +56,6 @@ var _ = Describe("Manager", Ordered, func() {
 		_, err := utils.Run(cmd)
 		Expect(err).NotTo(HaveOccurred(), "Failed to label namespace with restricted policy")
 
-		By("installing external stub CRDs required by the controller")
-		cmd = exec.Command("kubectl", "apply", "-f", "hack/external-stub-crds.yaml")
-		_, err = utils.Run(cmd)
-		Expect(err).NotTo(HaveOccurred(), "Failed to install external stub CRDs")
-
-		By("installing CRDs")
-		cmd = exec.Command("make", "install")
-		_, err = utils.Run(cmd)
-		Expect(err).NotTo(HaveOccurred(), "Failed to install CRDs")
-
 		By("deploying the controller-manager")
 		cmd = exec.Command("make", "deploy", fmt.Sprintf("IMG=%s", projectImage))
 		_, err = utils.Run(cmd)
@@ -83,14 +71,6 @@ var _ = Describe("Manager", Ordered, func() {
 
 		By("undeploying the controller-manager")
 		cmd = exec.Command("make", "undeploy")
-		_, _ = utils.Run(cmd)
-
-		By("uninstalling CRDs")
-		cmd = exec.Command("make", "uninstall")
-		_, _ = utils.Run(cmd)
-
-		By("removing external stub CRDs")
-		cmd = exec.Command("kubectl", "delete", "-f", "hack/external-stub-crds.yaml")
 		_, _ = utils.Run(cmd)
 
 	})
@@ -181,7 +161,11 @@ var _ = Describe("Manager", Ordered, func() {
 				fmt.Sprintf("--serviceaccount=%s:%s", namespace, serviceAccountName),
 			)
 			_, err := utils.Run(cmd)
-			Expect(err).NotTo(HaveOccurred(), "Failed to create ClusterRoleBinding")
+			var errorOccured bool
+			if err != nil && !apierrors.IsAlreadyExists(err) {
+				errorOccured = true
+			}
+			Expect(errorOccured).To(BeTrue(), "Failed to create ClusterRoleBinding")
 
 			By("validating that the metrics service is available")
 			cmd = exec.Command("kubectl", "get", "service", metricsServiceName, "-n", namespace)

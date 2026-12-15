@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	defaultReleaseURL = "http://localhost/harvester-iso/harvester-release.yaml"
+	defaultReleaseURL = "http://localhost:10000/harvester-iso/harvester-release.yaml"
 )
 
 type harvesterRelease struct {
