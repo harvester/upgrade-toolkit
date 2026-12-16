@@ -3,6 +3,7 @@ package upgradeplan
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"strings"
 
 	harvesterv1beta1 "github.com/harvester/harvester/pkg/apis/harvesterhci.io/v1beta1"
@@ -40,7 +41,14 @@ const (
 
 	defaultTTLSecondsAfterFinished = 604800 // 7 days
 
-	upgradeToolkitImage = "rancher/harvester-upgrade-toolkit"
+	upgradeToolkitImage         = "rancher/harvester-upgrade-toolkit"
+	PlanUpgradePrefix           = "plan.upgrade.cattle.io/"
+	PreDrainCompletedLabel      = PlanUpgradePrefix + "pre-drain-completed"
+	RKE2UpgradeCompleted        = PlanUpgradePrefix + "rke2-upgrade-completed"
+	OSUpgradeCompleted          = PlanUpgradePrefix + "os-upgrade-completed"
+	UpgradeCompleted            = PlanUpgradePrefix + "upgrade-completed"
+	SUCConfigMap                = "system-upgrade-controller-config"
+	SUCConfigMapKubectlImageKey = "SYSTEM_UPGRADE_JOB_KUBECTL_IMAGE"
 )
 
 // Version helpers
@@ -776,4 +784,46 @@ func resolveImagePreloadConcurrency(opt *managementv1beta1.ImagePreloadOption, n
 		return nodeCount, false
 	}
 	return c, false
+}
+
+func GeneratePlanName(upgradePlan *managementv1beta1.UpgradePlan, component string) string {
+	return name.SafeConcatName(upgradePlan.Name, component)
+}
+
+// GeneratePlans will render chained SUC plans needed to trigger RKE2 and OS upgrades
+func GeneratePlans(upgradePlan *managementv1beta1.UpgradePlan, component string, nodeSelector metav1.LabelSelector, planServiceAccount string, kubectlImage string) []*upgradev1.Plan {
+
+	return []*upgradev1.Plan{
+		{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      GeneratePlanName(upgradePlan, component),
+				Namespace: upgradePlan.Namespace,
+			},
+			Spec: upgradev1.PlanSpec{
+				NodeSelector:          &nodeSelector,
+				Concurrency:           1,
+				JobActiveDeadlineSecs: ptr.To(int64(0)),
+				ServiceAccountName:    planServiceAccount,
+				Version:               *upgradePlan.Spec.Version,
+				Exclusive:             true,
+				Prepare:               &upgradev1.ContainerSpec{},
+				Upgrade:               &upgradev1.ContainerSpec{},
+			},
+		},
+	}
+}
+
+func LabelNodes(ctx context.Context, nodes []*corev1.Node, upgradePlan *managementv1beta1.UpgradePlan, component string, client client.Client) error {
+	planName := GeneratePlanName(upgradePlan, component)
+	label := PlanUpgradePrefix + planName
+	for _, node := range nodes {
+		nodeCopy := node.DeepCopy()
+		nodeCopy.Labels[label] = "disabled"
+		if !reflect.DeepEqual(node.Labels, nodeCopy.Labels) {
+			if err := client.Update(ctx, nodeCopy); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
