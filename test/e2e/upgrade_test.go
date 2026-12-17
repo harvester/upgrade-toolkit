@@ -219,6 +219,64 @@ var _ = FDescribe("Upgrade tests", Ordered, func() {
 				}).Should(Succeed())
 			})
 
+			By("wait for images to be preloaded", func() {
+				Eventually(func() error {
+					upgradePlanObj := &managementv1beta1.UpgradePlan{}
+					err := k8sClient.Get(ctx, types.NamespacedName{Name: upgrade.Name}, upgradePlanObj)
+					if err != nil {
+						return err
+					}
+
+					for _, v := range upgradePlanObj.Status.PhaseTransitionTimestamps {
+						if v.Phase == managementv1beta1.UpgradePlanPhaseImagePreloaded {
+							return nil
+						}
+					}
+					return fmt.Errorf("waiting for phase %s to be set", managementv1beta1.UpgradePlanPhaseImagePreloaded)
+				}).Should(Succeed())
+			})
+
+			// ensure upgradeplan has reached stage UpgradePlanControlPlaneUpgrading
+			By("wait for control plane upgrade", func() {
+				Eventually(func() error {
+					upgradePlanObj := &managementv1beta1.UpgradePlan{}
+					err := k8sClient.Get(ctx, types.NamespacedName{Name: upgrade.Name}, upgradePlanObj)
+					if err != nil {
+						return err
+					}
+
+					for _, v := range upgradePlanObj.Status.PhaseTransitionTimestamps {
+						if v.Phase == managementv1beta1.UpgradePlanControlPlaneUpgrading {
+							return nil
+						}
+					}
+					return fmt.Errorf("waiting for phase %s to be set", managementv1beta1.UpgradePlanControlPlaneUpgrading)
+				}).Should(Succeed())
+			})
+
+			// ensure nodes have the os upgrade completion label setup
+			// because of daisy chaining of plans, this will only be setup when the last plan
+			// to trigger OS upgrade is completed
+			By("wait for node to have OS upgrade completion label", func() {
+				Eventually(func() error {
+					nodeList := &corev1.NodeList{}
+					err := k8sClient.List(ctx, nodeList)
+					if err != nil {
+						return err
+					}
+					var pendingNodes []string
+					for _, node := range nodeList.Items {
+						if _, ok := node.Labels[upgradeplan.OSUpgradeCompletedLabel]; !ok {
+							pendingNodes = append(pendingNodes, node.Name)
+						}
+						if len(pendingNodes) == 0 {
+							return nil
+						}
+					}
+					return fmt.Errorf("waiting for node OS upgrade label to be completed on nodes %v", pendingNodes)
+				}).Should(Succeed())
+			})
+
 			By("waiting for a while to review status", func() {
 				time.Sleep(120 * time.Second)
 			})

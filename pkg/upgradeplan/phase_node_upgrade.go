@@ -221,14 +221,6 @@ func (p *NodeUpgradePhase) runMultiNode(
 	ctx context.Context,
 	upgradePlan *managementv1beta1.UpgradePlan,
 ) (ctrl.Result, error) {
-	log := logr.FromContextOrDiscard(ctx)
-	log.V(1).Info("handle node upgrade via Rancher V2 Provisioning")
-
-	if err := p.ensureClusterPatched(ctx, upgradePlan); err != nil {
-		log.Error(err, "unable to patch Cluster resource for Kubernetes upgrade")
-		return ctrl.Result{}, err
-	}
-
 	return p.checkNodeStatuses(ctx, upgradePlan)
 }
 

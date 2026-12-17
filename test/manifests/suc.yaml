@@ -205,7 +205,7 @@ data:
   SYSTEM_UPGRADE_PLAN_POLLING_INTERVAL: 15m
 kind: ConfigMap
 metadata:
-  name: default-controller-env
+  name: system-upgrade-controller-config
   namespace: cattle-system
 ---
 apiVersion: apps/v1
@@ -262,7 +262,7 @@ spec:
               fieldPath: spec.nodeName
         envFrom:
         - configMapRef:
-            name: default-controller-env
+            name: system-upgrade-controller-config
         image: rancher/system-upgrade-controller:v0.21.1
         imagePullPolicy: IfNotPresent
         name: system-upgrade-controller

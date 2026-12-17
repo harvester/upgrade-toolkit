@@ -213,6 +213,11 @@ func SetupRKE2NodeAnnotations(ctx context.Context, k8sClient client.Client) erro
 	for _, node := range nodeList.Items {
 		node.Annotations["rke2.io/internal-ip"] = node.Status.Addresses[0].Address
 		node.Labels["harvesterhci.io/managed"] = "true"
+		// apply etcd label if node is controlplane as rke2 applies this for etcd nodes
+		// this is needed to ensure test env can mimic rke2 behaviour
+		if _, ok := node.Labels["node-role.kubernetes.io/control-plane"]; ok {
+			node.Labels["node-role.kubernetes.io/etcd"] = "true"
+		}
 		err = k8sClient.Update(ctx, &node)
 		if err != nil {
 			return err
