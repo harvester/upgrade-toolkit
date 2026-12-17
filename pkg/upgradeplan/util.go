@@ -3,6 +3,8 @@ package upgradeplan
 import (
 	"context"
 	"fmt"
+	"reflect"
+	"strconv"
 	"strings"
 
 	harvesterv1beta1 "github.com/harvester/harvester/pkg/apis/harvesterhci.io/v1beta1"
@@ -40,7 +42,21 @@ const (
 
 	defaultTTLSecondsAfterFinished = 604800 // 7 days
 
-	upgradeToolkitImage = "rancher/harvester-upgrade-toolkit"
+	upgradeToolkitImage                    = "rancher/harvester-upgrade-toolkit"
+	PlanUpgradePrefix                      = "plan.upgrade.cattle.io/"
+	PreDrainCompletedLabel                 = PlanUpgradePrefix + "pre-drain-completed"
+	RKE2UpgradeCompletedLabel              = PlanUpgradePrefix + "rke2-upgrade-completed"
+	OSUpgradeCompletedLabel                = PlanUpgradePrefix + "os-upgrade-completed"
+	UpgradeCompleted                       = PlanUpgradePrefix + "upgrade-completed"
+	SUCConfigMap                           = "system-upgrade-controller-config"
+	SUCConfigMapKubectlImageKey            = "SYSTEM_UPGRADE_JOB_KUBECTL_IMAGE"
+	PreDrainJobType                        = "pre-drain"
+	PostDrainJobType                       = "post-drain"
+	RKE2UpgradeJobType                     = "rke2-upgrade"
+	shutdownVMOnMigrationFailureAnnotation = "harvesterhci.io/shutdown-vm-on-migration-failure"
+	ETCDRoleLabelKey                       = "node-role.kubernetes.io/etcd"
+	WorkerRoleLabelKey                     = "node-role.kubernetes.io/worker"
+	PlanNameLabelKey                       = "harvesterhci.io/upgradeplan-name"
 )
 
 // Version helpers
@@ -68,6 +84,15 @@ func getUpgradeToolkitImage(upgradePlan *managementv1beta1.UpgradePlan) string {
 		}
 	}
 	return upgradeToolkitImage
+}
+
+// getRepoScript only exists to simplify integration tests for upgrade-toolkit.
+// it checks the annotation for repo script and overrides the default repo script
+func getRepoScript(upgradePlan *managementv1beta1.UpgradePlan) string {
+	if val, ok := upgradePlan.Annotations[AnnotationRepoScript]; ok && val != "" {
+		return val
+	}
+	return repoScript
 }
 
 // pvcNameFromISOImageID returns the PVC name for a given ISOImageID.
@@ -767,4 +792,291 @@ func resolveImagePreloadConcurrency(opt *managementv1beta1.ImagePreloadOption, n
 		return nodeCount, false
 	}
 	return c, false
+}
+
+func GeneratePlanName(upgradePlan *managementv1beta1.UpgradePlan, component string) string {
+	return name.SafeConcatName(upgradePlan.Name, component)
+}
+
+// GenerateUpgradePlans will render chained SUC plans needed to trigger RKE2 and OS upgrades
+func GenerateUpgradePlans(upgradePlan *managementv1beta1.UpgradePlan, component string, nodeSelector metav1.LabelSelector, planServiceAccount string, kubectlImage string) []*upgradev1.Plan {
+	rke2LabelSelector := nodeSelector.DeepCopy()
+	rke2LabelSelector.MatchLabels[PreDrainCompletedLabel] = "true"
+
+	osLabelSelector := nodeSelector.DeepCopy()
+	osLabelSelector.MatchLabels[RKE2UpgradeCompletedLabel] = "true"
+
+	planLabel := PlanUpgradePrefix + component
+	return []*upgradev1.Plan{
+		{ // plan to trigger pre-drain of nodes
+			// node controller watches the label PredDrainCompletedLabel
+			// to update upgradeplan status
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      GeneratePlanName(upgradePlan, component) + "-drain",
+				Namespace: cattleSystemNamespace,
+				Labels: map[string]string{
+					planLabel:        "true",
+					PlanNameLabelKey: upgradePlan.Name,
+				},
+			},
+			Spec: upgradev1.PlanSpec{
+				NodeSelector:          &nodeSelector,
+				Concurrency:           1,
+				JobActiveDeadlineSecs: ptr.To(int64(0)),
+				ServiceAccountName:    planServiceAccount,
+				Version:               *upgradePlan.Spec.Version,
+				Exclusive:             true,
+				// prepare runs the pre-drain script
+				Prepare: &upgradev1.ContainerSpec{
+					Image:   fmt.Sprintf("%s:%s", getUpgradeToolkitImage(upgradePlan), getUpgradeVersion(upgradePlan)),
+					Command: []string{"do_upgrade_node.sh"},
+					Args:    []string{PreDrainJobType},
+					// prepare will run pre-drain script
+				},
+				// Upgrade runs the actual kubectl drain command
+				Upgrade: &upgradev1.ContainerSpec{
+					Image: kubectlImage,
+					// exclude SUC job pods (including this one) from the drain, mirroring SUC's built-in drain
+					Args: []string{"drain", "$(SYSTEM_UPGRADE_NODE_NAME)", "--pod-selector", "!upgrade.cattle.io/controller", "--ignore-daemonsets", "--delete-emptydir-data", "--force"},
+					Env: []corev1.EnvVar{
+						{
+							Name:  "HARVESTER_UPGRADEPLAN_NAME",
+							Value: upgradePlan.Name,
+						},
+						{
+							Name:  "HARVESTER_UPGRADE_NODE_NAME",
+							Value: "$(SYSTEM_UPGRADE_NODE_NAME)",
+						},
+						{
+							Name:  "HARVESTER_SHUTDOWN_VM_ON_MIGRATION_FAILURE",
+							Value: strconv.FormatBool(upgradePlan.Annotations[shutdownVMOnMigrationFailureAnnotation] == "true"),
+						},
+						{
+							Name: "HARVESTER_UPGRADE_POD_NAME",
+							ValueFrom: &corev1.EnvVarSource{
+								FieldRef: &corev1.ObjectFieldSelector{
+									FieldPath: "metadata.name",
+								},
+							},
+						},
+					},
+					SecurityContext: &corev1.SecurityContext{
+						RunAsUser: ptr.To(int64(0)),
+					},
+				},
+				PostCompleteLabels: map[string]string{
+					PreDrainCompletedLabel: "true",
+				},
+				Tolerations: []corev1.Toleration{
+					{
+						Key:      "node.kubernetes.io/unschedulable",
+						Operator: corev1.TolerationOpExists,
+						Effect:   corev1.TaintEffectNoSchedule,
+					},
+				},
+			},
+		},
+		{
+			// node controller watches the label RKE2UpgradeCompletedLabel label
+			// to update upgradeplan status
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      GeneratePlanName(upgradePlan, component) + "-rke2-upgrade",
+				Namespace: cattleSystemNamespace,
+				Labels: map[string]string{
+					planLabel:        "true",
+					PlanNameLabelKey: upgradePlan.Name,
+				},
+			},
+			Spec: upgradev1.PlanSpec{
+				NodeSelector:          rke2LabelSelector,
+				Concurrency:           1,
+				JobActiveDeadlineSecs: ptr.To(int64(0)),
+				ServiceAccountName:    planServiceAccount,
+				Version:               *upgradePlan.Spec.Version,
+				Exclusive:             true,
+				// Upgrade runs the actual rancherd rke2 upgrade command
+				// plan status already contains target RKE2 version which is passed
+				// via environment variables
+				Upgrade: &upgradev1.ContainerSpec{
+					Image:   fmt.Sprintf("%s:%s", getUpgradeToolkitImage(upgradePlan), getUpgradeVersion(upgradePlan)),
+					Command: []string{"do_upgrade_node.sh"},
+					Args:    []string{RKE2UpgradeJobType},
+					Env: []corev1.EnvVar{
+						{
+							Name:  "HARVESTER_UPGRADEPLAN_NAME",
+							Value: upgradePlan.Name,
+						},
+						{
+							Name:  "HARVESTER_UPGRADE_NODE_NAME",
+							Value: "$(SYSTEM_UPGRADE_NODE_NAME)",
+						},
+						{
+							Name: "HARVESTER_UPGRADE_POD_NAME",
+							ValueFrom: &corev1.EnvVarSource{
+								FieldRef: &corev1.ObjectFieldSelector{
+									FieldPath: "metadata.name",
+								},
+							},
+						},
+						{
+							Name:  "HARVESTER_RKE2_VERSION",
+							Value: upgradePlan.Status.ReleaseMetadata.Kubernetes,
+						},
+					},
+					SecurityContext: &corev1.SecurityContext{
+						RunAsUser: ptr.To(int64(0)),
+					},
+				},
+				PostCompleteLabels: map[string]string{
+					RKE2UpgradeCompletedLabel: "true",
+				},
+				Tolerations: []corev1.Toleration{
+					{
+						Key:      "node.kubernetes.io/unschedulable",
+						Operator: corev1.TolerationOpExists,
+						Effect:   corev1.TaintEffectNoSchedule,
+					},
+				},
+			},
+		},
+		{
+			// node controller watches the label OSUpgradeCompletedLabel label
+			// to update upgradeplan status
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      GeneratePlanName(upgradePlan, component) + "-os-upgrade",
+				Namespace: cattleSystemNamespace,
+				Labels: map[string]string{
+					planLabel:        "true",
+					PlanNameLabelKey: upgradePlan.Name,
+				},
+			},
+			Spec: upgradev1.PlanSpec{
+				NodeSelector:          osLabelSelector,
+				Concurrency:           1,
+				JobActiveDeadlineSecs: ptr.To(int64(0)),
+				ServiceAccountName:    planServiceAccount,
+				Version:               *upgradePlan.Spec.Version,
+				Exclusive:             true,
+				// Upgrade runs the actual rancherd rke2 upgrade command
+				// plan status already contains target RKE2 version which is passed
+				// via environment variables
+				Upgrade: &upgradev1.ContainerSpec{
+					Image:   fmt.Sprintf("%s:%s", getUpgradeToolkitImage(upgradePlan), getUpgradeVersion(upgradePlan)),
+					Command: []string{"do_upgrade_node.sh"},
+					Args:    []string{PostDrainJobType},
+					Env: []corev1.EnvVar{
+						{
+							Name:  "HARVESTER_UPGRADEPLAN_NAME",
+							Value: upgradePlan.Name,
+						},
+						{
+							Name:  "HARVESTER_UPGRADE_NODE_NAME",
+							Value: "$(SYSTEM_UPGRADE_NODE_NAME)",
+						},
+						{
+							Name: "HARVESTER_UPGRADE_POD_NAME",
+							ValueFrom: &corev1.EnvVarSource{
+								FieldRef: &corev1.ObjectFieldSelector{
+									FieldPath: "metadata.name",
+								},
+							},
+						},
+						{
+							Name:  "HARVESTER_RKE2_VERSION",
+							Value: upgradePlan.Status.ReleaseMetadata.Kubernetes,
+						},
+					},
+					SecurityContext: &corev1.SecurityContext{
+						RunAsUser: ptr.To(int64(0)),
+					},
+				},
+				PostCompleteLabels: map[string]string{
+					OSUpgradeCompletedLabel: "true",
+				},
+				Tolerations: []corev1.Toleration{
+					{
+						Key:      "node.kubernetes.io/unschedulable",
+						Operator: corev1.TolerationOpExists,
+						Effect:   corev1.TaintEffectNoSchedule,
+					},
+				},
+			},
+		},
+		{
+			// node controller watches the label OSUpgradeCompletedLabel label
+			// to update upgradeplan status
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      GeneratePlanName(upgradePlan, component) + "-uncordon",
+				Namespace: cattleSystemNamespace,
+				Labels: map[string]string{
+					planLabel:        "true",
+					PlanNameLabelKey: upgradePlan.Name,
+				},
+			},
+			Spec: upgradev1.PlanSpec{
+				NodeSelector:          osLabelSelector,
+				Concurrency:           1,
+				JobActiveDeadlineSecs: ptr.To(int64(0)),
+				ServiceAccountName:    planServiceAccount,
+				Version:               *upgradePlan.Spec.Version,
+				Exclusive:             true,
+				// Upgrade runs the actual rancherd rke2 upgrade command
+				// plan status already contains target RKE2 version which is passed
+				// via environment variables
+				Upgrade: &upgradev1.ContainerSpec{
+					Image: kubectlImage,
+					// exclude SUC job pods (including this one) from the drain, mirroring SUC's built-in drain
+					Args: []string{"uncordon", "$(SYSTEM_UPGRADE_NODE_NAME)"},
+					Env: []corev1.EnvVar{
+						{
+							Name:  "HARVESTER_UPGRADEPLAN_NAME",
+							Value: upgradePlan.Name,
+						},
+						{
+							Name:  "HARVESTER_UPGRADE_NODE_NAME",
+							Value: "$(SYSTEM_UPGRADE_NODE_NAME)",
+						},
+						{
+							Name:  "HARVESTER_SHUTDOWN_VM_ON_MIGRATION_FAILURE",
+							Value: strconv.FormatBool(upgradePlan.Annotations[shutdownVMOnMigrationFailureAnnotation] == "true"),
+						},
+						{
+							Name: "HARVESTER_UPGRADE_POD_NAME",
+							ValueFrom: &corev1.EnvVarSource{
+								FieldRef: &corev1.ObjectFieldSelector{
+									FieldPath: "metadata.name",
+								},
+							},
+						},
+					},
+					SecurityContext: &corev1.SecurityContext{
+						RunAsUser: ptr.To(int64(0)),
+					},
+				},
+				Tolerations: []corev1.Toleration{
+					{
+						Key:      "node.kubernetes.io/unschedulable",
+						Operator: corev1.TolerationOpExists,
+						Effect:   corev1.TaintEffectNoSchedule,
+					},
+				},
+			},
+		},
+	}
+}
+
+func LabelNodes(ctx context.Context, nodes []*corev1.Node, upgradePlan *managementv1beta1.UpgradePlan, component string, client client.Client) error {
+	planName := GeneratePlanName(upgradePlan, component)
+	label := PlanUpgradePrefix + planName
+
+	for _, node := range nodes {
+		nodeCopy := node.DeepCopy()
+		nodeCopy.Labels[label] = "disabled"
+		if !reflect.DeepEqual(node.Labels, nodeCopy.Labels) {
+			if err := client.Update(ctx, nodeCopy); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }

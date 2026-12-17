@@ -113,6 +113,12 @@ const (
 	UpgradePlanPhaseClusterUpgraded    UpgradePlanPhase = "ClusterUpgraded"
 	UpgradePlanPhaseNodeUpgrading      UpgradePlanPhase = "NodeUpgrading"
 	UpgradePlanPhaseNodeUpgraded       UpgradePlanPhase = "NodeUpgraded"
+	UpgradePlanControlPlaneUpgrading   UpgradePlanPhase = "RKE2ControlPlaneUpgrading"
+	UpgradePlanControlPlaneUpgraded    UpgradePlanPhase = "RKE2ControlPlaneUpgraded"
+	UpgradePlanWorkerUpgrading         UpgradePlanPhase = "RKE2WorkerUpgrading"
+	UpgradePlanWorkerUpgraded          UpgradePlanPhase = "RKE2WorkerUpgraded"
+	UpgradePlanOSUpgrading             UpgradePlanPhase = "OSUpgrading"
+	UpgradePlanOSUpgraded              UpgradePlanPhase = "OSUpgraded"
 	UpgradePlanPhaseCleaningUp         UpgradePlanPhase = "CleaningUp"
 	UpgradePlanPhaseCleanedUp          UpgradePlanPhase = "CleanedUp"
 

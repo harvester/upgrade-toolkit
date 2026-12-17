@@ -215,7 +215,7 @@ func constructDeployment(
 							Name:            "nginx-iso-server",
 							Image:           fmt.Sprintf("%s:%s", getUpgradeToolkitImage(upgradePlan), getUpgradeVersion(upgradePlan)),
 							ImagePullPolicy: corev1.PullIfNotPresent,
-							Command:         []string{"sh", "-c", repoScript},
+							Command:         []string{"sh", "-c", getRepoScript(upgradePlan)},
 							Ports: []corev1.ContainerPort{
 								{
 									ContainerPort: 80,
