@@ -180,7 +180,7 @@ func (p *ControlPlaneUpgradePhase) reconcileSUCPlans(ctx context.Context, plans 
 		if err != nil {
 			log.Error(err, "error reconciling SUC plan", "plan", up.Name)
 			returnMessage = fmt.Sprintf("error reconciling plan %s: %v", up.Name, err)
-			failed = true
+			return returnMessage, failed, err
 		}
 
 		// verify if upgradeObj status indicates plan has failed

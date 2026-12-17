@@ -800,10 +800,10 @@ func GeneratePlanName(upgradePlan *managementv1beta1.UpgradePlan, component stri
 
 // GenerateUpgradePlans will render chained SUC plans needed to trigger RKE2 and OS upgrades
 func GenerateUpgradePlans(upgradePlan *managementv1beta1.UpgradePlan, component string, nodeSelector metav1.LabelSelector, planServiceAccount string, kubectlImage string) []*upgradev1.Plan {
-	rke2LabelSelector := nodeSelector
+	rke2LabelSelector := nodeSelector.DeepCopy()
 	rke2LabelSelector.MatchLabels[PreDrainCompletedLabel] = "true"
 
-	osLabelSelector := nodeSelector
+	osLabelSelector := nodeSelector.DeepCopy()
 	osLabelSelector.MatchLabels[RKE2UpgradeCompletedLabel] = "true"
 
 	planLabel := PlanUpgradePrefix + component
@@ -812,7 +812,7 @@ func GenerateUpgradePlans(upgradePlan *managementv1beta1.UpgradePlan, component 
 			// node controller watches the label PredDrainCompletedLabel
 			// to update upgradeplan status
 			ObjectMeta: metav1.ObjectMeta{
-				Name:      GeneratePlanName(upgradePlan, component),
+				Name:      GeneratePlanName(upgradePlan, component) + "-drain",
 				Namespace: cattleSystemNamespace,
 				Labels: map[string]string{
 					planLabel:        "true",
@@ -836,7 +836,8 @@ func GenerateUpgradePlans(upgradePlan *managementv1beta1.UpgradePlan, component 
 				// Upgrade runs the actual kubectl drain command
 				Upgrade: &upgradev1.ContainerSpec{
 					Image: kubectlImage,
-					Args:  []string{"drain", "$(SYSTEM_UPGRADE_NODE_NAME)", "--ignore-daemonsets", "--delete-emptydir-data", "--force"},
+					// exclude SUC job pods (including this one) from the drain, mirroring SUC's built-in drain
+					Args: []string{"drain", "$(SYSTEM_UPGRADE_NODE_NAME)", "--pod-selector", "!upgrade.cattle.io/controller", "--ignore-daemonsets", "--delete-emptydir-data", "--force"},
 					Env: []corev1.EnvVar{
 						{
 							Name:  "HARVESTER_UPGRADEPLAN_NAME",
@@ -866,6 +867,13 @@ func GenerateUpgradePlans(upgradePlan *managementv1beta1.UpgradePlan, component 
 				PostCompleteLabels: map[string]string{
 					PreDrainCompletedLabel: "true",
 				},
+				Tolerations: []corev1.Toleration{
+					{
+						Key:      "node.kubernetes.io/unschedulable",
+						Operator: corev1.TolerationOpExists,
+						Effect:   corev1.TaintEffectNoSchedule,
+					},
+				},
 			},
 		},
 		{
@@ -880,7 +888,7 @@ func GenerateUpgradePlans(upgradePlan *managementv1beta1.UpgradePlan, component 
 				},
 			},
 			Spec: upgradev1.PlanSpec{
-				NodeSelector:          &rke2LabelSelector,
+				NodeSelector:          rke2LabelSelector,
 				Concurrency:           1,
 				JobActiveDeadlineSecs: ptr.To(int64(0)),
 				ServiceAccountName:    planServiceAccount,
@@ -891,7 +899,7 @@ func GenerateUpgradePlans(upgradePlan *managementv1beta1.UpgradePlan, component 
 				// via environment variables
 				Upgrade: &upgradev1.ContainerSpec{
 					Image:   fmt.Sprintf("%s:%s", getUpgradeToolkitImage(upgradePlan), getUpgradeVersion(upgradePlan)),
-					Command: []string{"do_rke2_upgrade.sh"},
+					Command: []string{"do_upgrade_node.sh"},
 					Args:    []string{RKE2UpgradeJobType},
 					Env: []corev1.EnvVar{
 						{
@@ -922,6 +930,13 @@ func GenerateUpgradePlans(upgradePlan *managementv1beta1.UpgradePlan, component 
 				PostCompleteLabels: map[string]string{
 					RKE2UpgradeCompletedLabel: "true",
 				},
+				Tolerations: []corev1.Toleration{
+					{
+						Key:      "node.kubernetes.io/unschedulable",
+						Operator: corev1.TolerationOpExists,
+						Effect:   corev1.TaintEffectNoSchedule,
+					},
+				},
 			},
 		},
 		{
@@ -936,7 +951,7 @@ func GenerateUpgradePlans(upgradePlan *managementv1beta1.UpgradePlan, component 
 				},
 			},
 			Spec: upgradev1.PlanSpec{
-				NodeSelector:          &osLabelSelector,
+				NodeSelector:          osLabelSelector,
 				Concurrency:           1,
 				JobActiveDeadlineSecs: ptr.To(int64(0)),
 				ServiceAccountName:    planServiceAccount,
@@ -947,7 +962,7 @@ func GenerateUpgradePlans(upgradePlan *managementv1beta1.UpgradePlan, component 
 				// via environment variables
 				Upgrade: &upgradev1.ContainerSpec{
 					Image:   fmt.Sprintf("%s:%s", getUpgradeToolkitImage(upgradePlan), getUpgradeVersion(upgradePlan)),
-					Command: []string{"do_rke2_upgrade.sh"},
+					Command: []string{"do_upgrade_node.sh"},
 					Args:    []string{PostDrainJobType},
 					Env: []corev1.EnvVar{
 						{
@@ -977,6 +992,73 @@ func GenerateUpgradePlans(upgradePlan *managementv1beta1.UpgradePlan, component 
 				},
 				PostCompleteLabels: map[string]string{
 					OSUpgradeCompletedLabel: "true",
+				},
+				Tolerations: []corev1.Toleration{
+					{
+						Key:      "node.kubernetes.io/unschedulable",
+						Operator: corev1.TolerationOpExists,
+						Effect:   corev1.TaintEffectNoSchedule,
+					},
+				},
+			},
+		},
+		{
+			// node controller watches the label OSUpgradeCompletedLabel label
+			// to update upgradeplan status
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      GeneratePlanName(upgradePlan, component) + "-uncordon",
+				Namespace: cattleSystemNamespace,
+				Labels: map[string]string{
+					planLabel:        "true",
+					PlanNameLabelKey: upgradePlan.Name,
+				},
+			},
+			Spec: upgradev1.PlanSpec{
+				NodeSelector:          osLabelSelector,
+				Concurrency:           1,
+				JobActiveDeadlineSecs: ptr.To(int64(0)),
+				ServiceAccountName:    planServiceAccount,
+				Version:               *upgradePlan.Spec.Version,
+				Exclusive:             true,
+				// Upgrade runs the actual rancherd rke2 upgrade command
+				// plan status already contains target RKE2 version which is passed
+				// via environment variables
+				Upgrade: &upgradev1.ContainerSpec{
+					Image: kubectlImage,
+					// exclude SUC job pods (including this one) from the drain, mirroring SUC's built-in drain
+					Args: []string{"uncordon", "$(SYSTEM_UPGRADE_NODE_NAME)"},
+					Env: []corev1.EnvVar{
+						{
+							Name:  "HARVESTER_UPGRADEPLAN_NAME",
+							Value: upgradePlan.Name,
+						},
+						{
+							Name:  "HARVESTER_UPGRADE_NODE_NAME",
+							Value: "$(SYSTEM_UPGRADE_NODE_NAME)",
+						},
+						{
+							Name:  "HARVESTER_SHUTDOWN_VM_ON_MIGRATION_FAILURE",
+							Value: strconv.FormatBool(upgradePlan.Annotations[shutdownVMOnMigrationFailureAnnotation] == "true"),
+						},
+						{
+							Name: "HARVESTER_UPGRADE_POD_NAME",
+							ValueFrom: &corev1.EnvVarSource{
+								FieldRef: &corev1.ObjectFieldSelector{
+									FieldPath: "metadata.name",
+								},
+							},
+						},
+					},
+					SecurityContext: &corev1.SecurityContext{
+						RunAsUser: ptr.To(int64(0)),
+					},
+				},
+				Tolerations: []corev1.Toleration{
+					{
+						Key:      "node.kubernetes.io/unschedulable",
+						Operator: corev1.TolerationOpExists,
+						Effect:   corev1.TaintEffectNoSchedule,
+					},
 				},
 			},
 		},
