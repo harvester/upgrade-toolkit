@@ -60,9 +60,14 @@ func NewPipeline(deps *PhaseDeps) *Pipeline {
 				managementv1beta1.UpgradePlanPhaseClusterUpgraded,
 			},
 			{
-				NewNodeUpgradePhase(deps),
-				managementv1beta1.UpgradePlanPhaseNodeUpgrading,
-				managementv1beta1.UpgradePlanPhaseNodeUpgraded,
+				NewControlPlaneUpgradePhase(deps),
+				managementv1beta1.UpgradePlanControlPlaneUpgrading,
+				managementv1beta1.UpgradePlanControlPlaneUpgraded,
+			},
+			{
+				NewWorkerUpgradePhase(deps),
+				managementv1beta1.UpgradePlanWorkerUpgrading,
+				managementv1beta1.UpgradePlanWorkerUpgraded,
 			},
 			{
 				NewImageCleanupPhase(deps),

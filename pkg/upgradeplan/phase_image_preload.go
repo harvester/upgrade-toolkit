@@ -129,7 +129,7 @@ func constructPlanForImagePreload(
 		Args:    []string{"prepare"},
 		Env: []corev1.EnvVar{
 			{
-				Name:  "HARVESTER_UPGRADEPLAN_NAME",
+				Name:  upgradePlanNameEnv,
 				Value: upgradePlan.Name,
 			},
 		},

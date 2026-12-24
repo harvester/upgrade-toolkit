@@ -23,7 +23,6 @@ rules:
   - ""
   resources:
   - nodes
-  - secrets
   verbs:
   - get
   - list
@@ -81,14 +80,6 @@ rules:
   - jobs/status
   verbs:
   - get
-- apiGroups:
-  - cluster.x-k8s.io
-  resources:
-  - machines
-  verbs:
-  - get
-  - list
-  - watch
 - apiGroups:
   - discovery.k8s.io
   resources:

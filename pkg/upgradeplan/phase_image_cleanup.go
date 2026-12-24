@@ -2,6 +2,7 @@ package upgradeplan
 
 import (
 	"context"
+	"reflect"
 
 	"github.com/go-logr/logr"
 
@@ -57,6 +58,31 @@ func (p *ImageCleanupPhase) Run(
 ) (ctrl.Result, error) {
 	log := logr.FromContextOrDiscard(ctx)
 	log.V(1).Info("handle image cleanup")
+
+	// ensure plan labels are removed from nodes
+	// this is needed to ensure subsequent plans run correctly
+	// in case upgradeplan name is reused and for some weird
+	// edge case the node labels match
+	nodeList := &corev1.NodeList{}
+	if err := p.Client.List(ctx, nodeList); err != nil {
+		return ctrl.Result{}, err
+	}
+
+	// remove node labels //
+	for _, node := range nodeList.Items {
+		nodeCopy := node.DeepCopy()
+		for k := range nodeCopy.Labels {
+			if strings.Contains(k, PlanUpgradePrefix) {
+				delete(node.Labels, k)
+			}
+		}
+		if !reflect.DeepEqual(node, nodeCopy) {
+			log.V(1).Info("cleaning up plan labels from node", "node", node.Name)
+			if err := p.Client.Update(ctx, nodeCopy); err != nil {
+				log.Error(err, "failed to update node")
+			}
+		}
+	}
 
 	plan, err := p.getOrCreatePlanForImageCleanup(ctx, upgradePlan)
 	if err != nil {

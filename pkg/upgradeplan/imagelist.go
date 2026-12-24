@@ -46,7 +46,7 @@ var imageRetainList = []string{
 // back to localhost (for local development).
 func repoBaseURL(upgradePlanName string) string {
 	if _, err := rest.InClusterConfig(); err != nil {
-		return "http://localhost/harvester-iso"
+		return "http://localhost:10000/harvester-iso"
 	}
 	return fmt.Sprintf(
 		"http://%s-%s.%s/harvester-iso",

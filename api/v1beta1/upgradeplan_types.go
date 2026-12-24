@@ -58,7 +58,7 @@ const (
 	NodeStateSingleNodeUpgrading     NodeUpgradeState = "SingleNodeUpgrading"
 	NodeStateSingleNodeUpgradeFailed NodeUpgradeState = "SingleNodeUpgradeFailed"
 	NodeStateSingleNodeUpgraded      NodeUpgradeState = "SingleNodeUpgraded"
-
+	NodeStateUpgrading               NodeUpgradeState = "Upgrading"
 	// Image-cleanup lifecycle states (SUC)
 	NodeStateImageCleaning    NodeUpgradeState = "ImageCleaning"
 	NodeStateImageCleaned     NodeUpgradeState = "ImageCleaned"
@@ -71,13 +71,11 @@ var nodeUpgradeStateGroups = [][]NodeUpgradeState{
 	{NodeStateImagePreloading},                             // 0
 	{NodeStateImagePreloaded, NodeStateImagePreloadFailed}, // 1
 	{NodeStateUpgradePaused},                               // 2
-	{NodeStatePreDraining, NodeStateSingleNodeUpgrading},   // 3
-	{NodeStatePreDrained, NodeStatePreDrainFailed},         // 4
-	{NodeStatePostDraining},                                // 5
-	{NodeStateWaitingReboot},                               // 6
-	{NodeStatePostDrained, NodeStatePostDrainFailed, NodeStateSingleNodeUpgraded, NodeStateSingleNodeUpgradeFailed}, // 7
-	{NodeStateImageCleaning},                           // 8
-	{NodeStateImageCleaned, NodeStateImageCleanFailed}, // 9
+	{NodeStateUpgrading, NodeStateSingleNodeUpgrading, NodeStatePreDraining, NodeStatePreDrainFailed}, // 3
+	{NodeStateWaitingReboot}, // 4
+	{NodeStatePostDrained, NodeStatePostDrainFailed, NodeStateSingleNodeUpgraded, NodeStateSingleNodeUpgradeFailed}, // 5
+	{NodeStateImageCleaning},                           // 6
+	{NodeStateImageCleaned, NodeStateImageCleanFailed}, // 7
 }
 
 var nodeUpgradeStateIndex map[NodeUpgradeState]int
@@ -113,6 +111,12 @@ const (
 	UpgradePlanPhaseClusterUpgraded    UpgradePlanPhase = "ClusterUpgraded"
 	UpgradePlanPhaseNodeUpgrading      UpgradePlanPhase = "NodeUpgrading"
 	UpgradePlanPhaseNodeUpgraded       UpgradePlanPhase = "NodeUpgraded"
+	UpgradePlanControlPlaneUpgrading   UpgradePlanPhase = "RKE2ControlPlaneUpgrading"
+	UpgradePlanControlPlaneUpgraded    UpgradePlanPhase = "RKE2ControlPlaneUpgraded"
+	UpgradePlanWorkerUpgrading         UpgradePlanPhase = "RKE2WorkerUpgrading"
+	UpgradePlanWorkerUpgraded          UpgradePlanPhase = "RKE2WorkerUpgraded"
+	UpgradePlanOSUpgrading             UpgradePlanPhase = "OSUpgrading"
+	UpgradePlanOSUpgraded              UpgradePlanPhase = "OSUpgraded"
 	UpgradePlanPhaseCleaningUp         UpgradePlanPhase = "CleaningUp"
 	UpgradePlanPhaseCleanedUp          UpgradePlanPhase = "CleanedUp"
 

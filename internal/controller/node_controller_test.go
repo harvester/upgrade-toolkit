@@ -90,7 +90,7 @@ var _ = Describe("Node Controller", func() {
 		}
 	})
 
-	createUpgradePlan := func(nodeState managementv1beta1.NodeUpgradeState) *managementv1beta1.UpgradePlan {
+	createUpgradePlan := func(nodeState managementv1beta1.NodeUpgradeState) {
 		up := &managementv1beta1.UpgradePlan{
 			ObjectMeta: metav1.ObjectMeta{
 				Name: upgradePlanName,
@@ -101,7 +101,7 @@ var _ = Describe("Node Controller", func() {
 		}
 		Expect(k8sClient.Create(ctx, up)).To(Succeed())
 
-		up.Status.CurrentPhase = managementv1beta1.UpgradePlanPhaseNodeUpgrading
+		up.Status.CurrentPhase = managementv1beta1.UpgradePlanControlPlaneUpgrading
 		up.Status.NodeUpgradeStatuses = map[string]managementv1beta1.NodeUpgradeStatus{
 			testNodeName: {State: nodeState},
 		}
@@ -109,15 +109,14 @@ var _ = Describe("Node Controller", func() {
 			OS: testOSVersion,
 		}
 		Expect(k8sClient.Status().Update(ctx, up)).To(Succeed())
-
-		return up
 	}
 
-	createNode := func(osImage string, annotations map[string]string) *corev1.Node {
+	createNode := func(osImage string, annotations map[string]string, labels map[string]string) {
 		node := &corev1.Node{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:        testNodeName,
 				Annotations: annotations,
+				Labels:      labels,
 			},
 		}
 		Expect(k8sClient.Create(ctx, node)).To(Succeed())
@@ -127,8 +126,6 @@ var _ = Describe("Node Controller", func() {
 			OSImage: osImage,
 		}
 		Expect(k8sClient.Status().Update(ctx, node)).To(Succeed())
-
-		return node
 	}
 
 	reconcileNode := func() (ctrl.Result, error) {
@@ -140,7 +137,7 @@ var _ = Describe("Node Controller", func() {
 	Context("When the node has no PendingOSImage annotation", func() {
 		It("should return early without changes", func() {
 			createUpgradePlan(managementv1beta1.NodeStateWaitingReboot)
-			createNode(testOldOSVersion, nil)
+			createNode(testOldOSVersion, nil, nil)
 
 			result, err := reconcileNode()
 			Expect(err).NotTo(HaveOccurred())
@@ -158,7 +155,7 @@ var _ = Describe("Node Controller", func() {
 			createUpgradePlan(managementv1beta1.NodeStateWaitingReboot)
 			createNode(testOldOSVersion, map[string]string{
 				upgradeplan.PendingOSImageAnnotation: testOSVersion,
-			})
+			}, nil)
 
 			result, err := reconcileNode()
 			Expect(err).NotTo(HaveOccurred())
@@ -181,6 +178,8 @@ var _ = Describe("Node Controller", func() {
 			createUpgradePlan(managementv1beta1.NodeStateWaitingReboot)
 			createNode(testOSVersion, map[string]string{
 				upgradeplan.PendingOSImageAnnotation: testOSVersion,
+			}, map[string]string{
+				upgradeplan.NodeUpgradeStatusLabel: string(managementv1beta1.NodeStateWaitingReboot),
 			})
 
 			result, err := reconcileNode()
@@ -219,7 +218,7 @@ var _ = Describe("Node Controller", func() {
 
 			createNode(testOSVersion, map[string]string{
 				upgradeplan.PendingOSImageAnnotation: testOSVersion,
-			})
+			}, nil)
 
 			result, err := reconcileNode()
 			Expect(err).NotTo(HaveOccurred())
@@ -237,7 +236,7 @@ var _ = Describe("Node Controller", func() {
 			createUpgradePlan(managementv1beta1.NodeStatePostDraining)
 			createNode(testOSVersion, map[string]string{
 				upgradeplan.PendingOSImageAnnotation: testOSVersion,
-			})
+			}, nil)
 
 			result, err := reconcileNode()
 			Expect(err).NotTo(HaveOccurred())
@@ -262,7 +261,7 @@ var _ = Describe("Node Controller", func() {
 			}
 			Expect(k8sClient.Create(ctx, up)).To(Succeed())
 
-			up.Status.CurrentPhase = managementv1beta1.UpgradePlanPhaseNodeUpgrading
+			up.Status.CurrentPhase = managementv1beta1.UpgradePlanControlPlaneUpgrading
 			up.Status.SingleNode = ptr.To(testNodeName)
 			up.Status.NodeUpgradeStatuses = map[string]managementv1beta1.NodeUpgradeStatus{
 				testNodeName: {State: managementv1beta1.NodeStateWaitingReboot},
@@ -274,6 +273,8 @@ var _ = Describe("Node Controller", func() {
 
 			createNode(testOSVersion, map[string]string{
 				upgradeplan.PendingOSImageAnnotation: testOSVersion,
+			}, map[string]string{
+				upgradeplan.NodeUpgradeStatusLabel: string(managementv1beta1.NodeStateWaitingReboot),
 			})
 
 			result, err := reconcileNode()
@@ -313,7 +314,7 @@ var _ = Describe("Node Controller", func() {
 
 			createNode(testOSVersion, map[string]string{
 				upgradeplan.PendingOSImageAnnotation: testOSVersion,
-			})
+			}, nil)
 
 			result, err := reconcileNode()
 			Expect(err).NotTo(HaveOccurred())

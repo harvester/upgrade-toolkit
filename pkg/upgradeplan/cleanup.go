@@ -3,6 +3,7 @@ package upgradeplan
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/go-logr/logr"
 	harvesterv1beta1 "github.com/harvester/harvester/pkg/apis/harvesterhci.io/v1beta1"
@@ -120,6 +121,15 @@ func cleanupNodePendingOSImageAnnotations(ctx context.Context, c client.Client) 
 
 		patch := client.MergeFrom(node.DeepCopy())
 		delete(node.Annotations, PendingOSImageAnnotation)
+		delete(node.Labels, NodeUpgradeStatusLabel)
+		delete(node.Labels, OSUpgradeCompletedLabel)
+		delete(node.Labels, RKE2UpgradeCompletedLabel)
+		delete(node.Labels, UpgradeCompleted)
+		for k := range node.Labels {
+			if strings.HasPrefix(k, PlanUpgradePrefix) {
+				delete(node.Labels, k)
+			}
+		}
 		if err := c.Patch(ctx, node, patch); err != nil {
 			return err
 		}

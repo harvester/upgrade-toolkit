@@ -34,6 +34,8 @@ const (
 	HarvesterUpgradeComponentLabel = LabelPrefix + "/" + "upgrade-component"
 	PrepareComponent               = "image-preload"
 	ClusterComponent               = "cluster-upgrade"
+	ControlPlaneComponent          = "controlplane"
+	WorkerComponent                = "worker"
 	NodeComponent                  = "node-upgrade"
 	ImageCleanupComponent          = "image-cleanup"
 	SkipManifestsApplyComponent    = "apply-skip-rke2-manifests"
@@ -50,6 +52,11 @@ const (
 	HarvesterManagedChartName                = "harvester"
 	KubeVirtObjectName                       = "kubevirt"
 	KubeVirtWorkloadUpdateMethodsJSONPointer = "/spec/workloadUpdateStrategy/workloadUpdateMethods"
+	kubeVirtKind                             = "KubeVirt"
+
+	// Env var / container names used in generated SUC plans and jobs
+	upgradePlanNameEnv = "HARVESTER_UPGRADEPLAN_NAME"
+	applyContainerName = "apply"
 
 	// Annotations on machine-plan Secrets set by Rancher
 	RKE2PreDrainAnnotation  = "rke.cattle.io/pre-drain"
@@ -69,7 +76,6 @@ const (
 	JobTypePostDrain          = "post-drain"
 	JobTypeSingleNodeUpgrade  = "single-node-upgrade"
 	JobTypeRestoreVM          = "restore-vm"
-
 	// Finalizer for UpgradePlan cleanup on deletion
 	UpgradePlanFinalizer = AnnotationPrefix + "/" + "upgradeplan-cleanup"
 
@@ -100,4 +106,8 @@ const (
 
 	// Common label/annotation values
 	valueTrue = "true"
+
+	// Annotation to define custom repo script on the upgrade plan object.
+	// this is useful for faking setup in e2e tests
+	AnnotationRepoScript = AnnotationPrefix + "/" + "repo-script"
 )

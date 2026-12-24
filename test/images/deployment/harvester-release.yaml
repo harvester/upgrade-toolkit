@@ -1,0 +1,24 @@
+harvester: v1.11.0
+harvesterChart: 1.11.0
+os: Harvester v1.11.0
+osImage: rancher/harvester-os:v1.11-20261210
+kubernetes: v1.36.6+rke2r1
+rancher: v2.15.3
+monitoringChart: 110.0.2+up80.9.1-rancher.22
+loggingChart: 110.0.0+up4.10.0-rancher.24
+loggingChartHarvesterEventRouter: rancher/harvester-eventrouter:v1.10.0-rc5
+kubevirt: 1.10.1-2.32
+minUpgradableVersion: 'v1.10.0'
+serverFlavor: community
+rancherSystemDefaultRegistry: ''
+harvesterSystemDefaultRegistry: ''
+rancherDependencies:
+  fleet:
+    chart: 110.0.3+up0.16.3
+    app: 0.16.3
+  fleet-crd:
+    chart: 110.0.3+up0.16.3
+    app: 0.16.3
+  rancher-webhook:
+    chart: 110.0.4+up0.11.4
+    app: 0.11.4

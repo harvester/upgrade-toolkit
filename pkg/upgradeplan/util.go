@@ -3,8 +3,12 @@ package upgradeplan
 import (
 	"context"
 	"fmt"
+	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 
+	"github.com/go-logr/logr"
 	harvesterv1beta1 "github.com/harvester/harvester/pkg/apis/harvesterhci.io/v1beta1"
 	buildversion "github.com/harvester/upgrade-toolkit/pkg/version"
 	upgradev1 "github.com/rancher/system-upgrade-controller/pkg/apis/upgrade.cattle.io/v1"
@@ -40,7 +44,20 @@ const (
 
 	defaultTTLSecondsAfterFinished = 604800 // 7 days
 
-	upgradeToolkitImage = "rancher/harvester-upgrade-toolkit"
+	upgradeToolkitImage                    = "rancher/harvester-upgrade-toolkit"
+	PlanUpgradePrefix                      = "plan.upgrade.cattle.io/"
+	RKE2UpgradeCompletedLabel              = PlanUpgradePrefix + "rke2-upgrade-completed"
+	OSUpgradeCompletedLabel                = PlanUpgradePrefix + "os-upgrade-completed"
+	UpgradeCompleted                       = PlanUpgradePrefix + "upgrade-completed"
+	SUCConfigMap                           = "system-upgrade-controller-config"
+	SUCConfigMapKubectlImageKey            = "SYSTEM_UPGRADE_JOB_KUBECTL_IMAGE"
+	PreDrainJobType                        = "pre-drain"
+	PostDrainJobType                       = "post-drain"
+	RKE2UpgradeJobType                     = "rke2-upgrade"
+	shutdownVMOnMigrationFailureAnnotation = "harvesterhci.io/shutdown-vm-on-migration-failure"
+	ETCDRoleLabelKey                       = "node-role.kubernetes.io/etcd"
+	WorkerRoleLabelKey                     = "node-role.kubernetes.io/worker"
+	NodeUpgradeStatusLabel                 = UpstreamAnnotationPrefix + "/node-upgrade-status"
 )
 
 // Version helpers
@@ -70,22 +87,20 @@ func getUpgradeToolkitImage(upgradePlan *managementv1beta1.UpgradePlan) string {
 	return upgradeToolkitImage
 }
 
+// getRepoScript only exists to simplify integration tests for upgrade-toolkit.
+// it checks the annotation for repo script and overrides the default repo script
+func getRepoScript(upgradePlan *managementv1beta1.UpgradePlan) string {
+	if val, ok := upgradePlan.Annotations[AnnotationRepoScript]; ok && val != "" {
+		return val
+	}
+	return repoScript
+}
+
 // pvcNameFromISOImageID returns the PVC name for a given ISOImageID.
 // The PVC backing a VirtualMachineImage shares the VMImage's name
 // and is always created in the harvester-system namespace.
 func pvcNameFromISOImageID(isoImageID string) string {
 	return isoImageID
-}
-
-func sanitizedVersion(version string) string {
-	return strings.Replace(version, "+", "-", 1)
-}
-
-func getKubernetesVersion(upgradePlan *managementv1beta1.UpgradePlan) string {
-	if upgradePlan != nil && upgradePlan.Status.ReleaseMetadata != nil {
-		return sanitizedVersion(upgradePlan.Status.ReleaseMetadata.Kubernetes)
-	}
-	return ""
 }
 
 // Toleration helpers
@@ -113,19 +128,19 @@ func getDefaultTolerations() []corev1.Toleration {
 			Effect:   corev1.TaintEffectNoExecute,
 		},
 		{
-			Key:      "kubernetes.io/arch",
+			Key:      corev1.LabelArchStable,
 			Operator: corev1.TolerationOpEqual,
 			Effect:   corev1.TaintEffectNoSchedule,
 			Value:    "amd64",
 		},
 		{
-			Key:      "kubernetes.io/arch",
+			Key:      corev1.LabelArchStable,
 			Operator: corev1.TolerationOpEqual,
 			Effect:   corev1.TaintEffectNoSchedule,
 			Value:    "arm64",
 		},
 		{
-			Key:      "kubernetes.io/arch",
+			Key:      corev1.LabelArchStable,
 			Operator: corev1.TolerationOpEqual,
 			Effect:   corev1.TaintEffectNoSchedule,
 			Value:    "arm",
@@ -270,6 +285,16 @@ func isAnyPlanJobFailed(plan *upgradev1.Plan) bool {
 	return false
 }
 
+func isAnyPlanJobFailedWithReason(plan *upgradev1.Plan) (string, bool) {
+	for _, condition := range plan.Status.Conditions {
+		if condition.Type == string(upgradev1.PlanComplete) &&
+			condition.Status == corev1.ConditionFalse &&
+			condition.Reason == "JobFailed" {
+			return condition.Message, true
+		}
+	}
+	return "", false
+}
 func isTerminalState(status managementv1beta1.NodeUpgradeStatus) bool {
 	return status.State == managementv1beta1.NodeStatePostDrained ||
 		status.State == managementv1beta1.NodeStateSingleNodeUpgraded
@@ -324,7 +349,7 @@ func ConstructNodeJob(
 ) *batchv1.Job {
 	envVars := []corev1.EnvVar{
 		{
-			Name:  "HARVESTER_UPGRADEPLAN_NAME",
+			Name:  upgradePlanNameEnv,
 			Value: upgradePlan.Name,
 		},
 		{
@@ -382,7 +407,7 @@ func ConstructNodeJob(
 					Tolerations:        getDefaultTolerations(),
 					Containers: []corev1.Container{
 						{
-							Name:    "apply",
+							Name:    applyContainerName,
 							Image:   fmt.Sprintf("%s:%s", getUpgradeToolkitImage(upgradePlan), getUpgradeVersion(upgradePlan)),
 							Command: []string{"upgrade_node.sh"},
 							Args:    []string{jobType},
@@ -635,7 +660,7 @@ func constructSkipManifestPlan(
 ) *upgradev1.Plan {
 	action, component := "remove", SkipManifestsRemoveComponent
 	if skip {
-		action, component = "apply", SkipManifestsApplyComponent
+		action, component = applyContainerName, SkipManifestsApplyComponent
 	}
 
 	selector := &metav1.LabelSelector{
@@ -767,4 +792,240 @@ func resolveImagePreloadConcurrency(opt *managementv1beta1.ImagePreloadOption, n
 		return nodeCount, false
 	}
 	return c, false
+}
+
+func GeneratePlanName(upgradePlan *managementv1beta1.UpgradePlan, component string) string {
+	return name.SafeConcatName(upgradePlan.Name, component)
+}
+
+// GenerateUpgradePlans will render chained SUC plans needed to trigger RKE2 and OS upgrades
+func GenerateUpgradePlans(
+	upgradePlan *managementv1beta1.UpgradePlan,
+	component string,
+	nodeSelector metav1.LabelSelector,
+	planServiceAccount string,
+) *upgradev1.Plan {
+
+	planLabel := PlanUpgradePrefix + component
+	return &upgradev1.Plan{
+		// plan to trigger pre-drain of nodes
+		// node controller watches the label PredDrainCompletedLabel
+		// to update upgradeplan status
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      GeneratePlanName(upgradePlan, component) + "-plan",
+			Namespace: cattleSystemNamespace,
+			Labels: map[string]string{
+				planLabel:                      valueTrue,
+				HarvesterUpgradeComponentLabel: component,
+				HarvesterUpgradePlanLabel:      upgradePlan.Name,
+			},
+		},
+		Spec: upgradev1.PlanSpec{
+			NodeSelector:          &nodeSelector,
+			Concurrency:           1,
+			JobActiveDeadlineSecs: ptr.To(int64(0)),
+			ServiceAccountName:    planServiceAccount,
+			Version:               *upgradePlan.Spec.Version,
+			Exclusive:             true,
+			// Upgrade runs the actual kubectl drain command
+			Upgrade: &upgradev1.ContainerSpec{
+				Image: fmt.Sprintf("%s:%s", getUpgradeToolkitImage(upgradePlan), getUpgradeVersion(upgradePlan)),
+				// exclude SUC job pods (including this one) from the drain, mirroring SUC's built-in drain
+				Command: []string{"do_upgrade_node.sh"},
+				Env: []corev1.EnvVar{
+					{
+						Name:  upgradePlanNameEnv,
+						Value: upgradePlan.Name,
+					},
+					{
+						Name:  "HARVESTER_UPGRADE_NODE_NAME",
+						Value: "$(SYSTEM_UPGRADE_NODE_NAME)",
+					},
+					{
+						Name:  "HARVESTER_SHUTDOWN_VM_ON_MIGRATION_FAILURE",
+						Value: strconv.FormatBool(upgradePlan.Annotations[shutdownVMOnMigrationFailureAnnotation] == "true"),
+					},
+					{
+						Name: "HARVESTER_UPGRADE_POD_NAME",
+						ValueFrom: &corev1.EnvVarSource{
+							FieldRef: &corev1.ObjectFieldSelector{
+								FieldPath: "metadata.name",
+							},
+						},
+					},
+					{
+						Name:  "HARVESTER_RKE2_VERSION",
+						Value: upgradePlan.Status.ReleaseMetadata.Kubernetes,
+					},
+					{
+						Name:  "HARVESTER_OS_VERSION",
+						Value: upgradePlan.Status.ReleaseMetadata.OS,
+					},
+				},
+				SecurityContext: &corev1.SecurityContext{
+					RunAsUser: ptr.To(int64(0)),
+				},
+			},
+			Tolerations: []corev1.Toleration{
+				{
+					Key:      "node.kubernetes.io/unschedulable",
+					Operator: corev1.TolerationOpExists,
+					Effect:   corev1.TaintEffectNoSchedule,
+				},
+			},
+		},
+	}
+}
+
+func LabelNodes(
+	ctx context.Context,
+	nodes []*corev1.Node,
+	upgradePlan *managementv1beta1.UpgradePlan,
+	component string,
+	c client.Client,
+) error {
+	planName := GeneratePlanName(upgradePlan, component)
+	label := PlanUpgradePrefix + planName
+
+	for _, node := range nodes {
+		nodeCopy := node.DeepCopy()
+		nodeCopy.Labels[label] = "disabled"
+		if !reflect.DeepEqual(node.Labels, nodeCopy.Labels) {
+			if err := c.Update(ctx, nodeCopy); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// verify if plan already exists, if not create one
+// if one is found, verify if the plan has not failed and return
+// accordingly so upgradeplan can be marked as failed if needed
+func ReconcileSUCPlans(
+	ctx context.Context,
+	plan *upgradev1.Plan,
+	log logr.Logger,
+	upgradePlan *managementv1beta1.UpgradePlan,
+	c client.Client,
+	scheme *runtime.Scheme,
+) (string, bool, error) {
+	returnMessage := ""
+	failed := false
+	nn := types.NamespacedName{
+		Namespace: cattleSystemNamespace,
+		Name:      plan.Name,
+	}
+
+	upgradeObj, _, err := GetOrCreate(
+		ctx, c, scheme, nn,
+		func() *upgradev1.Plan { return &upgradev1.Plan{} },
+		func() *upgradev1.Plan { return plan },
+		upgradePlan,
+	)
+	if err != nil {
+		log.Error(err, "error reconciling SUC plan", "plan", plan.Name)
+		returnMessage = fmt.Sprintf("error reconciling plan %s: %v", plan.Name, err)
+		return returnMessage, failed, err
+	}
+
+	// verify if upgradeObj status indicates plan has failed, and report message
+	// being reconcile from the job
+	if msg, failed := isAnyPlanJobFailedWithReason(upgradeObj); failed {
+		log.V(1).Info("detected a plan failure during reconcileSUCPlans", "plan", upgradeObj.Name)
+		failed = true
+		return msg, failed, nil
+	}
+
+	return returnMessage, failed, nil
+}
+
+// VerifyNodeUpgradeStatus checks if all nodes have completed upgrade
+// if completed it updates the upgrade plan status to the target phase
+func VerifyNodeUpgradeStatus(
+	ctx context.Context,
+	upgradePlan *managementv1beta1.UpgradePlan,
+	log logr.Logger,
+	listOptions *client.ListOptions,
+	c client.Client,
+	targetCompletionState managementv1beta1.UpgradePlanPhase,
+) error {
+	nodeList := &corev1.NodeList{}
+	err := c.List(ctx, nodeList, listOptions)
+	if err != nil {
+		return fmt.Errorf("error listing nodes during ControlPlaneUpgradePhase in verifyNodeUpgradeStatus %v", err)
+	}
+
+	if upgradePlan.Status.SingleNode != nil {
+		// single node upgrade, in which case we need to verify if
+		// node state is SingleNodeUpgraded
+		nodeState := upgradePlan.Status.NodeUpgradeStatuses[*upgradePlan.Status.SingleNode]
+		if nodeState.State == managementv1beta1.NodeStateSingleNodeUpgraded {
+			updateProgressingPhase(upgradePlan, targetCompletionState, "")
+			return nil
+		}
+	}
+
+	// ensure all nodes have the right label marking completion of OS upgrade
+	var notCompleted []string
+	for _, node := range nodeList.Items {
+		if upgradePlan.Status.NodeUpgradeStatuses[node.Name].State != managementv1beta1.NodeStatePostDrained {
+			notCompleted = append(notCompleted, node.Name)
+		}
+	}
+	if len(notCompleted) > 0 {
+		// log list of node completed nodes
+		// we just return nil for now
+		// the node controller will update the upgrade object status when the node completes OS upgrade
+		// that will trigger reconcile of the upgrade object and we will recheck again
+		log.V(1).Info("nodes not completed", "nodes", notCompleted)
+		return nil
+	}
+	updateProgressingPhase(upgradePlan, targetCompletionState, "")
+	return nil
+}
+
+// FilterNodesForPause is used by the controlplane and worker node phases to get paused nodes.
+// This is used by pre-run in Upgrade controlplane and worker phase to label nodes to block automatic upgrade
+func FilterNodesForPause(
+	ctx context.Context,
+	upgradePlan *managementv1beta1.UpgradePlan,
+	listOptions *client.ListOptions,
+	c client.Client,
+	nodeRole string,
+) error {
+	// label nodes to skip plan via node specific plan labels
+	nodeList := &corev1.NodeList{}
+	err := c.List(ctx, nodeList, listOptions)
+
+	if err != nil {
+		return fmt.Errorf("error listing nodes during pre-run of %s upgrade phase %v", nodeRole, err)
+	}
+
+	// filter nodes to identify if we have any in scope nodes to label
+	// to block plan application
+	filterNodes := []corev1.Node{}
+	for _, v := range nodeList.Items {
+		if slices.Contains(upgradePlan.Spec.NodeUpgradeOption.PauseNodes, v.Name) {
+			filterNodes = append(filterNodes, v)
+		}
+	}
+
+	// disable plan on a per node basis
+	// hold this node
+	// kubectl label node worker-3 plan.upgrade.cattle.io/<plan-name>=disabled --overwrite
+	// release it (the node becomes eligible on the next sync)
+	// kubectl label node worker-3 plan.upgrade.cattle.io/<plan-name>-
+	planName := GeneratePlanName(upgradePlan, nodeRole)
+	for _, node := range filterNodes {
+		nodeCopy := node.DeepCopy()
+		nodeCopy.Labels[fmt.Sprintf("%s/%s", PlanUpgradePrefix, planName)] = "disabled"
+		if !reflect.DeepEqual(nodeCopy.Labels, node.Labels) {
+			err := c.Update(ctx, nodeCopy)
+			if err != nil {
+				return fmt.Errorf("error updating %s node during pre-run phase %v", nodeRole, err)
+			}
+		}
+	}
+	return nil
 }

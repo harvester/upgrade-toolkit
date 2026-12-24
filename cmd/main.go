@@ -299,16 +299,6 @@ func (c *ManagerCommand) Run() error {
 		setupLog.Error(err, "unable to create controller", "controller", "Job")
 		return err
 	}
-	if err := (&controller.SecretReconciler{
-		Client:            mgr.GetClient(),
-		Scheme:            mgr.GetScheme(),
-		Log:               logf.FromContext(ctx).WithName("secret-controller"),
-		NodeNameResolver:  &controller.MachineNodeNameResolver{},
-		JobServiceAccount: jobServiceAccount,
-	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "unable to create controller", "controller", "Secret")
-		return err
-	}
 	if err := (&controller.NodeReconciler{
 		Client: mgr.GetClient(),
 		Scheme: mgr.GetScheme(),

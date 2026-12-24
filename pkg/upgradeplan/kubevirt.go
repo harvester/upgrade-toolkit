@@ -21,7 +21,7 @@ const liveMigrateWorkloadUpdateMethod = "LiveMigrate"
 var kubevirtGVK = schema.GroupVersionKind{
 	Group:   "kubevirt.io",
 	Version: "v1",
-	Kind:    "KubeVirt",
+	Kind:    kubeVirtKind,
 }
 
 // getKubeVirt reads the singleton kubevirt CR as an unstructured object.

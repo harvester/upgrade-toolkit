@@ -138,14 +138,14 @@ func constructJobForClusterUpgrade(upgradePlan *managementv1beta1.UpgradePlan, s
 					RestartPolicy: corev1.RestartPolicyNever,
 					Containers: []corev1.Container{
 						{
-							Name:  "apply",
+							Name:  applyContainerName,
 							Image: fmt.Sprintf("%s:%s", getUpgradeToolkitImage(upgradePlan), getUpgradeVersion(upgradePlan)),
 							Command: []string{
 								"upgrade_manifests.sh",
 							},
 							Env: []corev1.EnvVar{
 								{
-									Name:  "HARVESTER_UPGRADEPLAN_NAME",
+									Name:  upgradePlanNameEnv,
 									Value: upgradePlan.Name,
 								},
 							},

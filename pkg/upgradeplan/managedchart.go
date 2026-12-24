@@ -157,7 +157,7 @@ func filterKubevirtComparePatches(
 	removed := false
 
 	for _, p := range patches {
-		if p.APIVersion == kubevirtAPIVersion && p.Kind == "KubeVirt" && p.Name == KubeVirtObjectName {
+		if p.APIVersion == kubevirtAPIVersion && p.Kind == kubeVirtKind && p.Name == KubeVirtObjectName {
 			var kept []string
 			for _, jp := range p.JsonPointers {
 				if jp == targetJSONPointer {
@@ -191,7 +191,7 @@ func addKubevirtComparePatchEntry(diff *fleetv1alpha1.DiffOptions) (*fleetv1alph
 	}
 
 	for i, p := range diff.ComparePatches {
-		if p.APIVersion == kubevirtAPIVersion && p.Kind == "KubeVirt" && p.Name == KubeVirtObjectName {
+		if p.APIVersion == kubevirtAPIVersion && p.Kind == kubeVirtKind && p.Name == KubeVirtObjectName {
 			for _, jp := range p.JsonPointers {
 				if jp == KubeVirtWorkloadUpdateMethodsJSONPointer {
 					return diff, false
@@ -207,7 +207,7 @@ func addKubevirtComparePatchEntry(diff *fleetv1alpha1.DiffOptions) (*fleetv1alph
 
 	diff.ComparePatches = append(diff.ComparePatches, fleetv1alpha1.ComparePatch{
 		APIVersion:   kubevirtAPIVersion,
-		Kind:         "KubeVirt",
+		Kind:         kubeVirtKind,
 		Name:         KubeVirtObjectName,
 		JsonPointers: []string{KubeVirtWorkloadUpdateMethodsJSONPointer},
 	})

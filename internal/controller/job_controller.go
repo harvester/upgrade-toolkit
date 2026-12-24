@@ -106,6 +106,8 @@ func (r *JobReconciler) nodeUpgradeStatusUpdate(ctx context.Context, job *batchv
 		return fmt.Errorf("label %s not found", upgradeplan.HarvesterUpgradeComponentLabel)
 	}
 
+	log.V(1).Info("found upgrade component before switch", "component", upgradeComponent)
+	hookType := job.Labels[upgradeplan.HarvesterJobTypeLabel]
 	var nodeName string
 	switch upgradeComponent {
 	case upgradeplan.PrepareComponent:
@@ -115,10 +117,26 @@ func (r *JobReconciler) nodeUpgradeStatusUpdate(ctx context.Context, job *batchv
 		}
 	case upgradeplan.ClusterComponent:
 		return nil
-	case upgradeplan.NodeComponent:
-		nodeName, ok = job.Labels[upgradeplan.HarvesterUpgradeNodeLabel]
+	// Controlplane and Worker upgrades are now managed via SUC
+	case upgradeplan.ControlPlaneComponent, upgradeplan.WorkerComponent:
+		nodeName, ok = job.Labels[upgradeplan.SUCNodeLabel]
 		if !ok {
-			return fmt.Errorf("label %s not found", upgradeplan.HarvesterUpgradeNodeLabel)
+			return fmt.Errorf("label %s not found", upgradeplan.SUCNodeLabel)
+		}
+		// for ControlPlane and Worker components the job labels node with correct state
+		// we will leverage the label to identify the component being updated
+		nodeObj := &corev1.Node{}
+		if err := r.Get(ctx, types.NamespacedName{Name: nodeName}, nodeObj); err != nil {
+			return err
+		}
+		status := nodeObj.Labels[upgradeplan.NodeUpgradeStatusLabel]
+		// we setup correct hook types, since there is no pre-drain or post-drain job but node status is reconciled
+		// as PreDrain / PostDrain we setup the hook accordingly
+		switch managementv1beta1.NodeUpgradeState(status) {
+		case managementv1beta1.NodeStatePreDraining:
+			hookType = upgradeplan.JobTypePreDrain
+		case managementv1beta1.NodeStatePostDraining:
+			hookType = upgradeplan.JobTypePostDrain
 		}
 	case upgradeplan.ImageCleanupComponent:
 		nodeName, ok = job.Labels[upgradeplan.SUCNodeLabel]
@@ -137,7 +155,8 @@ func (r *JobReconciler) nodeUpgradeStatusUpdate(ctx context.Context, job *batchv
 
 	upgradePlanCopy := upgradePlan.DeepCopy()
 
-	nodeUpgradeStatus := buildNodeUpgradeStatus(job, upgradeComponent)
+	log.V(1).Info("building node upgrade status", "component", upgradeComponent, "hookType", hookType)
+	nodeUpgradeStatus := buildNodeUpgradeStatus(job, upgradeComponent, hookType)
 
 	// Forward-progress guard: skip update if the node has already progressed past this state.
 	if currentStatus, exists := upgradePlan.Status.NodeUpgradeStatuses[nodeName]; exists {
@@ -157,36 +176,7 @@ func (r *JobReconciler) nodeUpgradeStatusUpdate(ctx context.Context, job *batchv
 		}
 	}
 
-	// When entering WaitingReboot, annotate the Node with the expected OS version
-	if nodeUpgradeStatus.State == managementv1beta1.NodeStateWaitingReboot {
-		if err := r.setNodePendingOSImage(ctx, nodeName, &upgradePlan); err != nil {
-			return err
-		}
-	}
-
 	return nil
-}
-
-func (r *JobReconciler) setNodePendingOSImage(ctx context.Context, nodeName string, upgradePlan *managementv1beta1.UpgradePlan) error {
-	expectedOS := ""
-	if upgradePlan.Status.ReleaseMetadata != nil {
-		expectedOS = upgradePlan.Status.ReleaseMetadata.OS
-	}
-	if expectedOS == "" {
-		return nil
-	}
-
-	var node corev1.Node
-	if err := r.Get(ctx, types.NamespacedName{Name: nodeName}, &node); err != nil {
-		return err
-	}
-
-	patch := client.MergeFrom(node.DeepCopy())
-	if node.Annotations == nil {
-		node.Annotations = make(map[string]string)
-	}
-	node.Annotations[upgradeplan.PendingOSImageAnnotation] = expectedOS
-	return r.Patch(ctx, &node, patch)
 }
 
 func isHarvesterUpgradePlanJobs(job *batchv1.Job) bool {
@@ -226,9 +216,16 @@ func successStateFor(component, hookType string) managementv1beta1.NodeUpgradeSt
 	switch {
 	case component == upgradeplan.PrepareComponent:
 		return managementv1beta1.NodeStateImagePreloaded
-	case component == upgradeplan.NodeComponent && hookType == upgradeplan.JobTypePreDrain:
+	case component == upgradeplan.ControlPlaneComponent && hookType == upgradeplan.JobTypePreDrain:
 		return managementv1beta1.NodeStatePreDrained
-	case component == upgradeplan.NodeComponent && hookType == upgradeplan.JobTypePostDrain:
+	// controlplane and worker success states do not need to be managed here
+	// these are reconciled by node controller based on label being defined on the node object
+	// leaving these here for consistency, and this can be removed
+	case component == upgradeplan.ControlPlaneComponent && hookType == upgradeplan.JobTypePostDrain:
+		return managementv1beta1.NodeStateWaitingReboot
+	case component == upgradeplan.WorkerComponent && hookType == upgradeplan.JobTypePreDrain:
+		return managementv1beta1.NodeStatePreDrained
+	case component == upgradeplan.WorkerComponent && hookType == upgradeplan.JobTypePostDrain:
 		return managementv1beta1.NodeStateWaitingReboot
 	case component == upgradeplan.NodeComponent && hookType == upgradeplan.JobTypeSingleNodeUpgrade:
 		return managementv1beta1.NodeStateWaitingReboot
@@ -243,11 +240,15 @@ func failureStateFor(component, hookType string) managementv1beta1.NodeUpgradeSt
 	switch {
 	case component == upgradeplan.PrepareComponent:
 		return managementv1beta1.NodeStateImagePreloadFailed
-	case component == upgradeplan.NodeComponent && hookType == upgradeplan.JobTypePreDrain:
+	case component == upgradeplan.ControlPlaneComponent && hookType == upgradeplan.JobTypePreDrain:
 		return managementv1beta1.NodeStatePreDrainFailed
-	case component == upgradeplan.NodeComponent && hookType == upgradeplan.JobTypePostDrain:
+	case component == upgradeplan.ControlPlaneComponent && hookType == upgradeplan.JobTypePostDrain:
 		return managementv1beta1.NodeStatePostDrainFailed
-	case component == upgradeplan.NodeComponent && hookType == upgradeplan.JobTypeSingleNodeUpgrade:
+	case component == upgradeplan.WorkerComponent && hookType == upgradeplan.JobTypePreDrain:
+		return managementv1beta1.NodeStatePreDrainFailed
+	case component == upgradeplan.WorkerComponent && hookType == upgradeplan.JobTypePostDrain:
+		return managementv1beta1.NodeStatePostDrainFailed
+	case component == upgradeplan.ControlPlaneComponent && hookType == upgradeplan.JobTypeSingleNodeUpgrade:
 		return managementv1beta1.NodeStateSingleNodeUpgradeFailed
 	case component == upgradeplan.ImageCleanupComponent:
 		return managementv1beta1.NodeStateImageCleanFailed
@@ -256,9 +257,7 @@ func failureStateFor(component, hookType string) managementv1beta1.NodeUpgradeSt
 	}
 }
 
-func buildNodeUpgradeStatus(job *batchv1.Job, upgradeComponent string) managementv1beta1.NodeUpgradeStatus {
-	hookType := job.Labels[upgradeplan.HarvesterJobTypeLabel]
-
+func buildNodeUpgradeStatus(job *batchv1.Job, upgradeComponent string, hookType string) managementv1beta1.NodeUpgradeStatus {
 	// A suspended Job means the node is administratively paused
 	if job.Spec.Suspend != nil && *job.Spec.Suspend {
 		return managementv1beta1.NodeUpgradeStatus{
