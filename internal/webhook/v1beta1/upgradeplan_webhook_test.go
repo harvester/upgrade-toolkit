@@ -1303,6 +1303,15 @@ var _ = Describe("UpgradePlan Webhook", func() {
 	})
 
 	Context("validateNonLiveMigratableVMs", func() {
+		newKubeVirt := func(strategy *kubevirtv1.EvictionStrategy) *kubevirtv1.KubeVirt {
+			return &kubevirtv1.KubeVirt{
+				ObjectMeta: metav1.ObjectMeta{Namespace: "harvester-system", Name: "kubevirt"},
+				Spec: kubevirtv1.KubeVirtSpec{
+					Configuration: kubevirtv1.KubeVirtConfiguration{EvictionStrategy: strategy},
+				},
+			}
+		}
+
 		It("should reject when non-migratable VMI exists on multi-node cluster", func() {
 			version := &harvesterv1beta1.Version{
 				ObjectMeta: metav1.ObjectMeta{Namespace: "harvester-system", Name: "v1.4.0"},
@@ -1324,7 +1333,7 @@ var _ = Describe("UpgradePlan Webhook", func() {
 				},
 			}
 			validator := UpgradePlanCustomValidator{
-				Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(version, cluster, node1, node2, machine1, machine2, vmi).Build(),
+				Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(version, cluster, node1, node2, machine1, machine2, vmi, newKubeVirt(nil)).Build(),
 			}
 			obj := &managementv1beta1.UpgradePlan{
 				ObjectMeta: metav1.ObjectMeta{Name: "upgrade-1"},
@@ -1383,10 +1392,10 @@ var _ = Describe("UpgradePlan Webhook", func() {
 			// VMI with no node selector, no host devices, no strict affinity -> migratable
 			vmi := &kubevirtv1.VirtualMachineInstance{
 				ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "vm-1"},
-				Spec:       kubevirtv1.VirtualMachineInstanceSpec{},
+				Spec:       kubevirtv1.VirtualMachineInstanceSpec{EvictionStrategy: ptr.To(kubevirtv1.EvictionStrategyLiveMigrateIfPossible)},
 			}
 			validator := UpgradePlanCustomValidator{
-				Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(version, cluster, node1, node2, machine1, machine2, vmi).Build(),
+				Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(version, cluster, node1, node2, machine1, machine2, vmi, newKubeVirt(nil)).Build(),
 			}
 			obj := &managementv1beta1.UpgradePlan{
 				ObjectMeta: metav1.ObjectMeta{Name: "upgrade-1"},
@@ -1396,6 +1405,53 @@ var _ = Describe("UpgradePlan Webhook", func() {
 			_, err := validator.ValidateCreate(ctx, obj)
 			Expect(err).NotTo(HaveOccurred())
 		})
+
+		DescribeTable("should follow the VMI eviction strategy on multi-node cluster",
+			func(vmiStrategy, clusterStrategy *kubevirtv1.EvictionStrategy, liveMigratable corev1.ConditionStatus, expectReject bool) {
+				version := &harvesterv1beta1.Version{
+					ObjectMeta: metav1.ObjectMeta{Namespace: "harvester-system", Name: "v1.4.0"},
+					Spec:       harvesterv1beta1.VersionSpec{ISOURL: "https://example.com/iso"},
+				}
+				cluster := &provisioningv1.Cluster{
+					ObjectMeta: metav1.ObjectMeta{Namespace: "fleet-local", Name: "local"},
+					Status:     provisioningv1.ClusterStatus{Ready: true},
+				}
+				node1 := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "n1", Labels: map[string]string{"harvesterhci.io/managed": "true"}, Annotations: map[string]string{"cluster.x-k8s.io/machine": "m1"}}, Status: corev1.NodeStatus{Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}}}
+				node2 := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "n2", Labels: map[string]string{"harvesterhci.io/managed": "true"}, Annotations: map[string]string{"cluster.x-k8s.io/machine": "m2"}}, Status: corev1.NodeStatus{Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}}}
+				machine1 := &clusterv1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: "fleet-local", Name: "m1"}, Status: clusterv1.MachineStatus{Phase: string(clusterv1.MachinePhaseRunning), NodeRef: &corev1.ObjectReference{Name: "n1"}}}
+				machine2 := &clusterv1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: "fleet-local", Name: "m2"}, Status: clusterv1.MachineStatus{Phase: string(clusterv1.MachinePhaseRunning), NodeRef: &corev1.ObjectReference{Name: "n2"}}}
+				vmi := &kubevirtv1.VirtualMachineInstance{
+					ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "vm-1"},
+					Spec:       kubevirtv1.VirtualMachineInstanceSpec{EvictionStrategy: vmiStrategy},
+					Status: kubevirtv1.VirtualMachineInstanceStatus{
+						NodeName: "n1",
+						Conditions: []kubevirtv1.VirtualMachineInstanceCondition{
+							{Type: kubevirtv1.VirtualMachineInstanceIsMigratable, Status: liveMigratable},
+						},
+					},
+				}
+				validator := UpgradePlanCustomValidator{
+					Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(version, cluster, node1, node2, machine1, machine2, vmi, newKubeVirt(clusterStrategy)).Build(),
+				}
+				obj := &managementv1beta1.UpgradePlan{
+					ObjectMeta: metav1.ObjectMeta{Name: "upgrade-1"},
+					Spec:       managementv1beta1.UpgradePlanSpec{Version: ptr.To("v1.4.0")},
+				}
+
+				_, err := validator.ValidateCreate(ctx, obj)
+				if expectReject {
+					Expect(err).To(HaveOccurred())
+					Expect(err.Error()).To(ContainSubstring("default/vm-1"))
+				} else {
+					Expect(err).NotTo(HaveOccurred())
+				}
+			},
+			Entry("LiveMigrate is allowed", ptr.To(kubevirtv1.EvictionStrategyLiveMigrate), nil, corev1.ConditionTrue, false),
+			Entry("None is rejected", ptr.To(kubevirtv1.EvictionStrategyNone), nil, corev1.ConditionTrue, true),
+			Entry("unset without cluster default is rejected", nil, nil, corev1.ConditionTrue, true),
+			Entry("unset with cluster default LiveMigrate is allowed", nil, ptr.To(kubevirtv1.EvictionStrategyLiveMigrate), corev1.ConditionTrue, false),
+			Entry("LiveMigrateIfPossible with LiveMigratable=False is rejected", ptr.To(kubevirtv1.EvictionStrategyLiveMigrateIfPossible), nil, corev1.ConditionFalse, true),
+		)
 
 		It("should skip check when restoreVM is enabled on multi-node cluster", func() {
 			version := &harvesterv1beta1.Version{

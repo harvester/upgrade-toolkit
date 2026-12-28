@@ -30,6 +30,7 @@ import (
 const (
 	eventNamespace           = "default"
 	harvesterSystemNamespace = "harvester-system"
+	kubevirtName             = "kubevirt"
 	restoreVMConfigMapPrefix = "restore-vm"
 	upgradeLabel             = "harvesterhci.io/upgrade"
 
@@ -145,7 +146,13 @@ func (d *VMLiveMigrateDetector) Run(ctx context.Context) error {
 		nodePointers = append(nodePointers, &nodes.Items[i])
 	}
 
-	nonLiveMigratableVMNames, err := vmi.GetAllNonLiveMigratableVMINames(d.log, vmis, nodePointers)
+	kubevirt, err := d.virtClient.KubeVirt(harvesterSystemNamespace).Get(ctx, kubevirtName, metav1.GetOptions{})
+	if err != nil {
+		return fmt.Errorf("failed to get KubeVirt %s/%s: %w", harvesterSystemNamespace, kubevirtName, err)
+	}
+
+	nonLiveMigratableVMNames, err := vmi.GetAllNonLiveMigratableVMINames(
+		d.log, vmis, nodePointers, kubevirt.Spec.Configuration.EvictionStrategy)
 	if err != nil {
 		return err
 	}
