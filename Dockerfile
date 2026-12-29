@@ -35,17 +35,23 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 FROM registry.opensuse.org/isv/rancher/harvester/os/dev/main/baseos:latest AS baseos
 
 # Generate addon manifests
+# Since v1.10 the addon definitions live in harvester/harvester (addons/, rendered by cmd/addon-generator);
+# github.com/harvester/addons is no longer updated, and its stale chart versions made Upgrade V2 patch
+# built-in Addons to versions the target ISO does not ship (harvester/harvester#12502).
+# Release-branch builds should set HARVESTER_REF to the matching branch or tag (for example, v1.10).
 FROM registry.suse.com/bci/golang:1.26 AS addons_generator
 
 WORKDIR /workspace
 
-ARG HARVESTER_ADDONS_VERSION=main
+ARG HARVESTER_REF=master
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    git clone --branch ${HARVESTER_ADDONS_VERSION} --single-branch --depth 1 https://github.com/harvester/addons.git && \
-    mkdir generated_addons/ && \
-    cd addons/ && \
-    go run . -generateAddons -path ../generated_addons/
+    git clone --branch ${HARVESTER_REF} --single-branch --depth 1 --filter=blob:none --sparse \
+        https://github.com/harvester/harvester.git && \
+    cd harvester/ && \
+    git sparse-checkout set addons cmd/addon-generator pkg/addons && \
+    mkdir ../generated_addons/ && \
+    GOFLAGS=-mod=mod go run ./cmd/addon-generator -generateAddons -path ../generated_addons/
 
 # Use the base BCI image to package the upgrade-toolkit binary
 FROM registry.suse.com/bci/bci-base:16.0
