@@ -1437,6 +1437,7 @@ annotate_management_cluster_provisioning_administrated() {
 
 wait_repo
 detect_repo
+prefetch_addon_manifests
 detect_upgrade
 pre_upgrade_manifest
 preserve_overcommit_config

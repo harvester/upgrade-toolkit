@@ -34,19 +34,6 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 
 FROM registry.opensuse.org/isv/rancher/harvester/os/dev/main/baseos:latest AS baseos
 
-# Generate addon manifests
-FROM registry.suse.com/bci/golang:1.26 AS addons_generator
-
-WORKDIR /workspace
-
-ARG HARVESTER_ADDONS_VERSION=main
-RUN --mount=type=cache,target=/go/pkg/mod \
-    --mount=type=cache,target=/root/.cache/go-build \
-    git clone --branch ${HARVESTER_ADDONS_VERSION} --single-branch --depth 1 https://github.com/harvester/addons.git && \
-    mkdir generated_addons/ && \
-    cd addons/ && \
-    go run . -generateAddons -path ../generated_addons/
-
 # Use the base BCI image to package the upgrade-toolkit binary
 FROM registry.suse.com/bci/bci-base:16.0
 ARG TARGETARCH
@@ -103,7 +90,6 @@ COPY package/upgrade_manifests.sh /usr/local/bin/upgrade_manifests.sh
 COPY package/upgrade_node.sh /usr/local/bin/upgrade_node.sh
 COPY package/extra_manifests /usr/local/share/extra_manifests
 COPY package/migrations /usr/local/share/migrations
-COPY --from=addons_generator /workspace/generated_addons /usr/local/share/addons
 
 USER 1000:1000
 

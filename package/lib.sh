@@ -5,7 +5,9 @@ UPGRADE_REPO_RELEASE_FILE="$UPGRADE_REPO_URL/harvester-release.yaml"
 UPGRADE_REPO_SQUASHFS_IMAGE="$UPGRADE_REPO_URL/rootfs.squashfs"
 UPGRADE_REPO_BUNDLE_ROOT="$UPGRADE_REPO_URL/bundle"
 UPGRADE_REPO_BUNDLE_METADATA="$UPGRADE_REPO_URL/bundle/metadata.yaml"
+UPGRADE_REPO_ADDONS_ROOT="$UPGRADE_REPO_URL/addons"
 CACHED_BUNDLE_METADATA=""
+CACHED_ADDONS_DIR=""
 HOST_DIR="${HOST_DIR:-/host}"
 
 download_file()
@@ -126,6 +128,8 @@ detect_repo()
 
   CACHED_BUNDLE_METADATA=$(mktemp --suffix=.yaml)
   download_file "$UPGRADE_REPO_BUNDLE_METADATA" "$CACHED_BUNDLE_METADATA"
+
+  CACHED_ADDONS_DIR=$(mktemp -d)
 }
 
 check_version()
@@ -321,12 +325,44 @@ detect_node_current_harvester_version()
   fi
 }
 
+# get_addon_manifest downloads the addon manifest from the upgrade repo on first use
+# and prints the path of the cached copy
+get_addon_manifest()
+{
+  local name=$1
+
+  if [ -z "$CACHED_ADDONS_DIR" ]; then
+    echo "[ERROR] Addon cache is not initialized, call detect_repo first." >&2
+    return 1
+  fi
+
+  local manifest="$CACHED_ADDONS_DIR/${name}.yaml"
+  if [ ! -f "$manifest" ]; then
+    download_file "$UPGRADE_REPO_ADDONS_ROOT/${name}.yaml" "$manifest" >&2 || return 1
+  fi
+
+  echo "$manifest"
+}
+
+# prefetch_addon_manifests downloads the addon manifests read from the upgrade repo
+# into the cache. Fail before changing anything if the repo doesn't ship them.
+prefetch_addon_manifests()
+{
+  local name
+  local manifests="vm-import-controller pcidevices-controller harvester-seeder descheduler nvidia-driver-toolkit kubeovn-operator"
+  for name in $manifests; do
+    get_addon_manifest $name >/dev/null || return 1
+  done
+}
+
 upgrade_addon()
 {
   local name=$1
   local namespace=$2
+  local manifest
+  manifest=$(get_addon_manifest $name)
 
-  patch=$(cat /usr/local/share/addons/${name}.yaml | yq '{"spec": .spec | pick(["version", "valuesContent"])}')
+  patch=$(cat $manifest | yq '{"spec": .spec | pick(["version", "valuesContent"])}')
 
   cat > addon-patch.yaml <<EOF
 $patch
@@ -344,8 +380,10 @@ install_addon()
 {
   local name=$1
   local namespace=$2
+  local manifest
+  manifest=$(get_addon_manifest $name)
 
-  kubectl apply -f /usr/local/share/addons/${name}.yaml -n $namespace
+  kubectl apply -f $manifest -n $namespace
 }
 
 wait_for_addons_crd()
@@ -723,11 +761,14 @@ EOF
 
 upgrade_nvidia_driver_toolkit_addon()
 {
+  local manifest
+  manifest=$(get_addon_manifest nvidia-driver-toolkit)
+
   # patch nvidia-driver-toolkit with existing location before performing upgrade
   CURRENTENDPOINT=$(kubectl get addons.harvester nvidia-driver-toolkit -n harvester-system -o yaml | yq .spec.valuesContent | yq '.driverLocation // "empty"')
   if [ ${CURRENTENDPOINT} != "empty" ]
   then
-    sed -i "s|HTTPENDPOINT/NVIDIA-Linux-x86_64-vgpu-kvm.run|${CURRENTENDPOINT}|" /usr/local/share/addons/nvidia-driver-toolkit.yaml
+    sed -i "s|HTTPENDPOINT/NVIDIA-Linux-x86_64-vgpu-kvm.run|${CURRENTENDPOINT}|" $manifest
   fi
   upgrade_addon nvidia-driver-toolkit harvester-system
 }
@@ -735,9 +776,12 @@ upgrade_nvidia_driver_toolkit_addon()
 # manage_kubeovn will apply the kubeovn-operator-crd managed chart
 # and update the kubeovn-addon to latest version
 manage_kubeovn() {
+  local manifest
+  manifest=$(get_addon_manifest kubeovn-operator)
+
   ## read version of kubeovn addon. The kubeovn-operator-crd has the same version as kubeovn-operator
   ## so we can evaluate kubeovn-operator version and apply the same for kubeovn-operator-crd
-  version=$(cat /usr/local/share/addons/kubeovn-operator.yaml  | yq '.spec.version')
+  version=$(cat $manifest | yq '.spec.version')
   kubeovn_manifest="$(mktemp --suffix=.yaml)"
 
   cat > "$kubeovn_manifest" <<EOF
@@ -768,7 +812,7 @@ EOF
   wait_managedchart_ready "kubeovn-operator-crd"
 
   ## addon patch
-  patch=$(cat /usr/local/share/addons/kubeovn-operator.yaml | yq '{"spec": .spec | pick(["version"])}')
+  patch=$(cat $manifest | yq '{"spec": .spec | pick(["version"])}')
   cat > addon-patch.yaml <<EOF
 $patch
 EOF
